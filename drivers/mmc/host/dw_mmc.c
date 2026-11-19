@@ -970,6 +970,11 @@ static void dw_mci_ctrl_thld(struct dw_mci *host, struct mmc_data *data)
 	    host->timing != MMC_TIMING_MMC_HS400)
 		goto disable;
 
+	if (enable == SDMMC_CARD_RD_THR_EN &&
+	    host->timing == MMC_TIMING_MMC_HS400 &&
+	    host->quirks & DW_MMC_QUIRK_NO_HS400_RD_THLD)
+		goto disable;
+
 	blksz_depth = blksz / (1 << host->data_shift);
 	fifo_depth = host->fifo_depth;
 

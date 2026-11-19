@@ -149,6 +149,8 @@ static int dw_mci_exynos_priv_init(struct dw_mci *host)
 		priv->ctrl_type == DW_MCI_TYPE_EXYNOS7870_SMU) {
 		/* Quirk needed for certain Exynos SoCs */
 		host->quirks |= DW_MMC_QUIRK_FIFO64_32;
+		/* As the vendor kernel: no card read threshold in HS400 */
+		host->quirks |= DW_MMC_QUIRK_NO_HS400_RD_THLD;
 		host->dma_threshold = 512;
 	}
 
