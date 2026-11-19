@@ -1846,7 +1846,9 @@ static int dw_mci_data_complete(struct dw_mci *host, struct mmc_data *data)
 			data->error = -EILSEQ;
 		}
 
-		dev_dbg(host->dev, "data error, status 0x%08x\n", status);
+		dev_warn_ratelimited(host->dev,
+				     "data error %d, status 0x%08x, %u blocks\n",
+				     data->error, status, data->blocks);
 
 		/*
 		 * After an error, there may be data lingering
