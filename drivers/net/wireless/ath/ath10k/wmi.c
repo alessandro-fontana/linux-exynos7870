@@ -2528,6 +2528,9 @@ int ath10k_wmi_event_mgmt_tx_bundle_compl(struct ath10k *ar, struct sk_buff *skb
 	return 0;
 }
 
+/* Long enough for a SA Query (1 s at most in wpa_supplicant) */
+#define ATH10K_SA_QUERY_WAKE_MS 2000
+
 int ath10k_wmi_event_mgmt_rx(struct ath10k *ar, struct sk_buff *skb)
 {
 	struct wmi_mgmt_rx_ev_arg arg = {};
@@ -2655,6 +2658,15 @@ int ath10k_wmi_event_mgmt_rx(struct ath10k *ar, struct sk_buff *skb)
 		   "event mgmt rx freq %d band %d snr %d, rate_idx %d\n",
 		   status->freq, status->band, status->signal,
 		   status->rate_idx);
+
+	/* With management frame protection an unprotected deauthentication
+	 * or disassociation only starts a SA Query in the supplicant. If it
+	 * arrives in a short wake-up the system suspends again before the
+	 * query ends, and the station stays disconnected until the next one.
+	 */
+	if (ieee80211_is_deauth(hdr->frame_control) ||
+	    ieee80211_is_disassoc(hdr->frame_control))
+		pm_wakeup_dev_event(ar->dev, ATH10K_SA_QUERY_WAKE_MS, false);
 
 	ieee80211_rx_ni(ar->hw, skb);
 
