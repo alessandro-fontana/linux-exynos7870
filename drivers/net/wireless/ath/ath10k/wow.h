@@ -9,7 +9,13 @@ struct ath10k_wow {
 	u32 max_num_patterns;
 	struct completion wakeup_completed;
 	struct wiphy_wowlan_support wowlan_support;
+	/* the firmware handed the AP's group key message 1 to the host */
+	bool gtk_msg_to_host;
 };
+
+/* time awake after a WoW wakeup */
+#define ATH10K_WOW_WAKE_MS 2000
+#define ATH10K_WOW_GTK_WAKE_MS 5000
 
 #ifdef CONFIG_PM
 

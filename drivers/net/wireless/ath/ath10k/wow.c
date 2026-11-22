@@ -762,6 +762,7 @@ int ath10k_wow_op_suspend(struct ieee80211_hw *hw,
 
 	ath10k_mac_wait_tx_complete(ar);
 
+	ar->wow.gtk_msg_to_host = false;
 	ath10k_wow_set_suspend_dtim(ar, true);
 
 	ath10k_wow_gtk_offload(ar, true);

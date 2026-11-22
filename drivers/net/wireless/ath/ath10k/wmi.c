@@ -4691,6 +4691,19 @@ void ath10k_wmi_event_wow_wakeup_host(struct ath10k *ar, struct sk_buff *skb)
 
 	ath10k_dbg(ar, ATH10K_DBG_WMI, "wow wakeup host reason %s\n",
 		   wow_reason(ev.wake_reason));
+
+	/*
+	 * Stay awake for what the wakeup brings before the next suspend: the
+	 * frame that woke the host and the answers to it, and the time the
+	 * firmware needs to tell the AP that the station sleeps again. When
+	 * the firmware could not renew the group key, it hands the AP's
+	 * message 1 to the host with the wakeup: wpa_supplicant answers it,
+	 * as with the vendor driver, which also stays awake 5 s for the
+	 * connection events.
+	 */
+	ar->wow.gtk_msg_to_host = ev.wake_reason == WOW_REASON_GTK_HS_ERR;
+	pm_wakeup_dev_event(ar->dev, ar->wow.gtk_msg_to_host ?
+			    ATH10K_WOW_GTK_WAKE_MS : ATH10K_WOW_WAKE_MS, false);
 }
 
 void ath10k_wmi_event_dcs_interference(struct ath10k *ar, struct sk_buff *skb)

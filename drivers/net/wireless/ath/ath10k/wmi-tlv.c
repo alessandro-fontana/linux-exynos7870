@@ -560,6 +560,9 @@ static void ath10k_wmi_tlv_event_gtk_offload_status(struct ath10k *ar,
 		ath10k_dbg(ar, ATH10K_DBG_WMI,
 			   "wmi tlv gtk rekey missed in wow on vdev %i\n",
 			   arvif->vdev_id);
+		/* the firmware handed message 1 to the host, which renews the key */
+		if (ar->wow.gtk_msg_to_host)
+			goto out;
 		ieee80211_connection_loss(arvif->vif);
 		goto out;
 	}
