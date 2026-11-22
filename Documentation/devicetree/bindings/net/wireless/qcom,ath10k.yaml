@@ -27,11 +27,11 @@ properties:
       - const: membase
 
   interrupts:
-    minItems: 12
+    minItems: 1
     maxItems: 17
 
   interrupt-names:
-    minItems: 12
+    minItems: 1
     maxItems: 17
 
   memory-region:
@@ -303,6 +303,24 @@ allOf:
 
       required:
         - interrupts
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,ath10k
+
+    then:
+      properties:
+        interrupts:
+          items:
+            - description:
+                Line on which the firmware wakes the host from WoW, on boards
+                that do not use the SDIO interrupt for it
+
+        interrupt-names:
+          items:
+            - const: host-wake
 
   - not:
       required:
