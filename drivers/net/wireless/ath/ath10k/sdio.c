@@ -15,6 +15,8 @@
 #include <linux/mmc/sdio.h>
 #include <linux/mmc/sd.h>
 #include <linux/bitfield.h>
+#include <linux/interrupt.h>
+#include <linux/of_irq.h>
 #include "core.h"
 #include "bmi.h"
 #include "debug.h"
@@ -2172,11 +2174,27 @@ static int ath10k_sdio_pm_suspend(struct device *device)
 		return ret;
 	}
 
+	/* the line is active all the time while awake: only during suspend */
+	if (ar_sdio->host_wake_irq && ar->hw->wiphy->wowlan_config) {
+		enable_irq(ar_sdio->host_wake_irq);
+		enable_irq_wake(ar_sdio->host_wake_irq);
+		ar_sdio->host_wake_armed = true;
+	}
+
 	return ret;
 }
 
 static int ath10k_sdio_pm_resume(struct device *device)
 {
+	struct sdio_func *func = dev_to_sdio_func(device);
+	struct ath10k_sdio *ar_sdio = sdio_get_drvdata(func);
+
+	if (ar_sdio->host_wake_armed) {
+		disable_irq_wake(ar_sdio->host_wake_irq);
+		disable_irq_nosync(ar_sdio->host_wake_irq);
+		ar_sdio->host_wake_armed = false;
+	}
+
 	return 0;
 }
 
@@ -2522,6 +2540,39 @@ void ath10k_sdio_fw_crashed_dump(struct ath10k *ar)
 	ath10k_core_start_recovery(ar);
 }
 
+/*
+ * The firmware of some boards signals a wakeup on a separate line rather
+ * than through the SDIO interrupt. Armed as a wakeup interrupt it wakes the
+ * system by itself, and the data then comes in band after the resume: the
+ * handler has nothing to do. It must not report a wakeup event either: the
+ * edge latched while the host was awake arrives as soon as the interrupt is
+ * enabled at suspend, and would abort every suspend.
+ */
+static irqreturn_t ath10k_sdio_host_wake_irq(int irq, void *data)
+{
+	return IRQ_HANDLED;
+}
+
+static void ath10k_sdio_host_wake_init(struct ath10k *ar)
+{
+	struct ath10k_sdio *ar_sdio = ath10k_sdio_priv(ar);
+	struct device *dev = &ar_sdio->func->dev;
+	int irq, ret;
+
+	irq = of_irq_get_byname(dev->of_node, "host-wake");
+	if (irq <= 0)
+		return;
+
+	ret = devm_request_irq(dev, irq, ath10k_sdio_host_wake_irq,
+			       IRQF_NO_AUTOEN, "ath10k-host-wake", ar_sdio);
+	if (ret) {
+		ath10k_warn(ar, "failed to request host wake irq: %d\n", ret);
+		return;
+	}
+
+	ar_sdio->host_wake_irq = irq;
+}
+
 static int ath10k_sdio_probe(struct sdio_func *func,
 			     const struct sdio_device_id *id)
 {
@@ -2639,6 +2690,8 @@ static int ath10k_sdio_probe(struct sdio_func *func,
 	}
 
 	timer_setup(&ar_sdio->sleep_timer, ath10k_sdio_sleep_timer_handler, 0);
+
+	ath10k_sdio_host_wake_init(ar);
 
 	return 0;
 
