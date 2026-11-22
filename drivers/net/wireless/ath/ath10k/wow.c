@@ -324,14 +324,26 @@ int ath10k_sched_scan_stop(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	return ret;
 }
 
+/*
+ * The firmware keeps one table of patterns for the whole device, indexed by
+ * pattern id, and its delete ignores the vdev: ids are unique across vdevs
+ * (like the vendor driver), and a station that is not associated gets none.
+ * With the same ids on two vdevs every suspend leaked one slot, and after
+ * TARGET_TLV_NUM_WOW_PATTERNS suspends no pattern could be added any more.
+ */
 static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
-				      struct cfg80211_wowlan *wowlan)
+				      struct cfg80211_wowlan *wowlan,
+				      int *next_pattern_id)
 {
 	int ret, i;
 	unsigned long wow_mask = 0;
 	struct ath10k *ar = arvif->ar;
 	const struct cfg80211_pkt_pattern *patterns = wowlan->patterns;
-	int pattern_id = 0;
+	int n_patterns = wowlan->n_patterns;
+	int pattern_id = *next_pattern_id;
+
+	if (arvif->vdev_type == WMI_VDEV_TYPE_STA && !arvif->is_up)
+		n_patterns = 0;
 
 	/* Setup requested WOW features */
 	switch (arvif->vdev_type) {
@@ -386,7 +398,7 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 		break;
 	}
 
-	for (i = 0; i < wowlan->n_patterns; i++) {
+	for (i = 0; i < n_patterns; i++) {
 		u8 bitmask[WOW_MAX_PATTERN_SIZE] = {};
 		u8 ath_pattern[WOW_MAX_PATTERN_SIZE] = {};
 		u8 ath_bitmask[WOW_MAX_PATTERN_SIZE] = {};
@@ -417,6 +429,12 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 		if (WARN_ON(new_pattern.pattern_len > WOW_MAX_PATTERN_SIZE))
 			return -EINVAL;
 
+		if (pattern_id >= ar->wow.max_num_patterns) {
+			ath10k_warn(ar, "no room for wow pattern %i on vdev %i\n",
+				    i, arvif->vdev_id);
+			break;
+		}
+
 		ret = ath10k_wmi_wow_add_pattern(ar, arvif->vdev_id,
 						 pattern_id,
 						 new_pattern.pattern,
@@ -445,6 +463,7 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 		}
 	}
 
+	*next_pattern_id = pattern_id;
 	return 0;
 }
 
@@ -452,12 +471,13 @@ static int ath10k_wow_set_wakeups(struct ath10k *ar,
 				  struct cfg80211_wowlan *wowlan)
 {
 	struct ath10k_vif *arvif;
+	int pattern_id = 0;
 	int ret;
 
 	lockdep_assert_held(&ar->conf_mutex);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
-		ret = ath10k_vif_wow_set_wakeups(arvif, wowlan);
+		ret = ath10k_vif_wow_set_wakeups(arvif, wowlan, &pattern_id);
 		if (ret) {
 			ath10k_warn(ar, "failed to set wow wakeups on vdev %i: %d\n",
 				    arvif->vdev_id, ret);
