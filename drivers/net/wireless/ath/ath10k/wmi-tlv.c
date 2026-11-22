@@ -3849,6 +3849,101 @@ ath10k_wmi_tlv_op_gen_gtk_offload(struct ath10k *ar, u32 vdev_id, u32 flags,
 	return skb;
 }
 
+/* Like wma_add_arp_ns_offload() of the vendor driver: the firmware answers
+ * ARP requests and IPv6 neighbor solicitations for these addresses while
+ * the host sleeps.
+ */
+static void ath10k_wmi_tlv_fill_ns(void **ptr, const struct ath10k_ns_offload *ns,
+				   const u8 *mac, int first, int n)
+{
+	struct wmi_tlv_ns_offload_tuple *tuple;
+	struct wmi_tlv *tlv;
+	int i;
+
+	for (i = first; i < first + n; i++) {
+		tlv = *ptr;
+		tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_NS_OFFLOAD_TUPLE);
+		tlv->len = __cpu_to_le16(sizeof(*tuple));
+		tuple = (void *)tlv->value;
+		if (ns && i < ns->count) {
+			tuple->flags = __cpu_to_le32(WMI_TLV_NS_OFFLOAD_FLAGS_VALID |
+						     WMI_TLV_NS_OFFLOAD_FLAGS_MAC_VALID);
+			memcpy(tuple->target_ipaddr[0], ns->addr[i], 16);
+			memcpy(tuple->solicitation_ipaddr, ns->solicited[i], 16);
+			ether_addr_copy(tuple->target_mac.addr, mac);
+		}
+		*ptr += sizeof(*tlv) + sizeof(*tuple);
+	}
+}
+
+static struct sk_buff *
+ath10k_wmi_tlv_op_gen_arp_ns_offload(struct ath10k *ar, u32 vdev_id,
+				     const __be32 *ipv4, int n_ipv4,
+				     const struct ath10k_ns_offload *ns,
+				     const u8 *mac)
+{
+	struct wmi_tlv_arp_ns_offload_cmd *cmd;
+	struct wmi_tlv_arp_offload_tuple *arp;
+	struct wmi_tlv *tlv;
+	struct sk_buff *skb;
+	size_t ns_len, arp_len;
+	int i, n_ext = 0;
+	void *ptr;
+
+	if (ns && ns->count > WMI_TLV_MAX_NS_OFFLOADS)
+		n_ext = ns->count - WMI_TLV_MAX_NS_OFFLOADS;
+
+	ns_len = sizeof(*tlv) + sizeof(struct wmi_tlv_ns_offload_tuple);
+	arp_len = sizeof(*tlv) + sizeof(*arp);
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(*tlv) + sizeof(*cmd) +
+				   sizeof(*tlv) + WMI_TLV_MAX_NS_OFFLOADS * ns_len +
+				   sizeof(*tlv) + WMI_TLV_MAX_ARP_OFFLOADS * arp_len +
+				   sizeof(*tlv) + n_ext * ns_len);
+	if (!skb)
+		return ERR_PTR(-ENOMEM);
+
+	ptr = skb->data;
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_SET_ARP_NS_OFFLOAD_CMD);
+	tlv->len = __cpu_to_le16(sizeof(*cmd));
+	cmd = (void *)tlv->value;
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	cmd->num_ns_ext_tuples = __cpu_to_le32(n_ext);
+	ptr += sizeof(*tlv) + sizeof(*cmd);
+
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
+	tlv->len = __cpu_to_le16(WMI_TLV_MAX_NS_OFFLOADS * ns_len);
+	ptr += sizeof(*tlv);
+	ath10k_wmi_tlv_fill_ns(&ptr, ns, mac, 0, WMI_TLV_MAX_NS_OFFLOADS);
+
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
+	tlv->len = __cpu_to_le16(WMI_TLV_MAX_ARP_OFFLOADS * arp_len);
+	ptr += sizeof(*tlv);
+	for (i = 0; i < WMI_TLV_MAX_ARP_OFFLOADS; i++) {
+		tlv = ptr;
+		tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_ARP_OFFLOAD_TUPLE);
+		tlv->len = __cpu_to_le16(sizeof(*arp));
+		arp = (void *)tlv->value;
+		if (i < n_ipv4) {
+			arp->flags = __cpu_to_le32(WMI_TLV_ARP_OFFLOAD_FLAGS_VALID);
+			memcpy(arp->target_ipaddr, &ipv4[i], 4);
+		}
+		ptr += arp_len;
+	}
+
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
+	tlv->len = __cpu_to_le16(n_ext * ns_len);
+	ptr += sizeof(*tlv);
+	ath10k_wmi_tlv_fill_ns(&ptr, ns, mac, WMI_TLV_MAX_NS_OFFLOADS, n_ext);
+
+	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv arp ns offload vdev %u ipv4 %d ipv6 %d\n",
+		   vdev_id, n_ipv4, ns ? ns->count : 0);
+	return skb;
+}
+
 static struct sk_buff *
 ath10k_wmi_tlv_op_gen_wow_add_pattern(struct ath10k *ar, u32 vdev_id,
 				      u32 pattern_id, const u8 *pattern,
@@ -3946,6 +4041,58 @@ ath10k_wmi_tlv_op_gen_wow_add_pattern(struct ath10k *ar, u32 vdev_id,
 
 	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv wow add pattern vdev_id %d pattern_id %d, pattern_offset %d\n",
 		   vdev_id, pattern_id, pattern_offset);
+	return skb;
+}
+
+/* Like wma_wow_sta_ra_filter(): rate limit for the IPv6 router
+ * advertisements that wake the host (gRAFilterEnable, gRArateLimitInterval)
+ */
+static struct sk_buff *
+ath10k_wmi_tlv_op_gen_wow_add_ra_filter(struct ath10k *ar, u32 vdev_id,
+					u32 interval)
+{
+	struct wmi_tlv_wow_add_pattern_cmd *cmd;
+	struct wmi_tlv *tlv;
+	struct sk_buff *skb;
+	void *ptr;
+	int i;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(*tlv) + sizeof(*cmd) +
+				   6 * sizeof(*tlv) + sizeof(u32));
+	if (!skb)
+		return ERR_PTR(-ENOMEM);
+
+	ptr = skb->data;
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_WOW_ADD_PATTERN_CMD);
+	tlv->len = __cpu_to_le16(sizeof(*cmd));
+	cmd = (void *)tlv->value;
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	cmd->pattern_id = 0;
+	cmd->pattern_type = __cpu_to_le32(WOW_IPV6_RA_PATTERN);
+	ptr += sizeof(*tlv) + sizeof(*cmd);
+
+	/* bitmap, ipv4 sync, ipv6 sync, magic: empty */
+	for (i = 0; i < 4; i++) {
+		tlv = ptr;
+		tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
+		tlv->len = 0;
+		ptr += sizeof(*tlv);
+	}
+
+	/* pattern info timeout: empty */
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_UINT32);
+	tlv->len = 0;
+	ptr += sizeof(*tlv);
+
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_UINT32);
+	tlv->len = __cpu_to_le16(sizeof(u32));
+	*(__le32 *)tlv->value = __cpu_to_le32(interval);
+
+	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv wow ra filter vdev %u interval %u\n",
+		   vdev_id, interval);
 	return skb;
 }
 
@@ -4721,6 +4868,8 @@ static const struct wmi_ops wmi_tlv_ops = {
 	.gen_wow_host_wakeup_ind = ath10k_wmi_tlv_gen_wow_host_wakeup_ind,
 	.gen_wow_add_pattern = ath10k_wmi_tlv_op_gen_wow_add_pattern,
 	.gen_gtk_offload = ath10k_wmi_tlv_op_gen_gtk_offload,
+	.gen_arp_ns_offload = ath10k_wmi_tlv_op_gen_arp_ns_offload,
+	.gen_wow_add_ra_filter = ath10k_wmi_tlv_op_gen_wow_add_ra_filter,
 	.gen_wow_del_pattern = ath10k_wmi_tlv_op_gen_wow_del_pattern,
 	.gen_wow_config_pno = ath10k_wmi_tlv_op_gen_config_pno,
 	.gen_update_fw_tdls_state = ath10k_wmi_tlv_op_gen_update_fw_tdls_state,

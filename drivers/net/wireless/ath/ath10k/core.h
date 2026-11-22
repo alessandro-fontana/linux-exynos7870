@@ -651,6 +651,8 @@ struct ath10k_vif {
 		bool valid;
 		bool offloaded;
 	} rekey_data;
+
+	struct ath10k_ns_offload ns_offload;
 };
 
 struct ath10k_vif_iter {

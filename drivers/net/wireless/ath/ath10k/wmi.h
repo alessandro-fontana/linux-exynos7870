@@ -848,6 +848,15 @@ static inline void wmi_10_4_svc_map(const __le32 *in, unsigned long *out,
 #undef SVCMAP
 
 /* 2 word representation of MAC addr */
+/* IPv6 addresses answered by the firmware in WoW (NS offload) */
+#define ATH10K_NS_OFFLOAD_MAX 4
+
+struct ath10k_ns_offload {
+	u8 addr[ATH10K_NS_OFFLOAD_MAX][16];
+	u8 solicited[ATH10K_NS_OFFLOAD_MAX][16];
+	int count;
+};
+
 struct wmi_mac_addr {
 	union {
 		u8 addr[6];

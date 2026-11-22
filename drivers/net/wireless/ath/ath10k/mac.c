@@ -11,6 +11,9 @@
 #include <linux/export.h>
 #include <net/cfg80211.h>
 #include <net/mac80211.h>
+#include <net/addrconf.h>
+#include <net/if_inet6.h>
+#include <net/ipv6.h>
 #include <linux/etherdevice.h>
 #include <linux/acpi.h>
 #include <linux/of.h>
@@ -9483,6 +9486,42 @@ exit:
 	return ret;
 }
 
+#if IS_ENABLED(CONFIG_IPV6)
+/* The unicast link-local and global addresses for the NS offload in WoW */
+static void ath10k_mac_op_ipv6_changed(struct ieee80211_hw *hw,
+				       struct ieee80211_vif *vif,
+				       struct inet6_dev *idev)
+{
+	struct ath10k_vif *arvif = (void *)vif->drv_priv;
+	struct ath10k_ns_offload *ns = &arvif->ns_offload;
+	struct inet6_ifaddr *ifa6;
+	int n = 0, scope;
+
+	read_lock_bh(&idev->lock);
+	memset(ns, 0, sizeof(*ns));
+	list_for_each_entry(ifa6, &idev->addr_list, if_list) {
+		if (n >= ATH10K_NS_OFFLOAD_MAX)
+			break;
+		if (ifa6->flags & IFA_F_DADFAILED)
+			continue;
+		scope = ipv6_addr_src_scope(&ifa6->addr);
+		if (scope != IPV6_ADDR_SCOPE_LINKLOCAL &&
+		    scope != IPV6_ADDR_SCOPE_GLOBAL)
+			continue;
+		memcpy(ns->addr[n], ifa6->addr.s6_addr, 16);
+		/* solicited-node multicast address, ff02::1:ffXX:XXXX */
+		ns->solicited[n][0] = 0xff;
+		ns->solicited[n][1] = 0x02;
+		ns->solicited[n][11] = 0x01;
+		ns->solicited[n][12] = 0xff;
+		memcpy(&ns->solicited[n][13], &ifa6->addr.s6_addr[13], 3);
+		n++;
+	}
+	ns->count = n;
+	read_unlock_bh(&idev->lock);
+}
+#endif
+
 static const struct ieee80211_ops ath10k_ops = {
 	.tx				= ath10k_mac_op_tx,
 	.wake_tx_queue			= ath10k_mac_op_wake_tx_queue,
@@ -9539,6 +9578,9 @@ static const struct ieee80211_ops ath10k_ops = {
 	.set_rekey_data			= ath10k_wow_op_set_rekey_data,
 	.sched_scan_start		= ath10k_sched_scan_start,
 	.sched_scan_stop		= ath10k_sched_scan_stop,
+#endif
+#if IS_ENABLED(CONFIG_IPV6)
+	.ipv6_addr_change		= ath10k_mac_op_ipv6_changed,
 #endif
 #ifdef CONFIG_MAC80211_DEBUGFS
 	.sta_add_debugfs		= ath10k_sta_add_debugfs,

@@ -13,6 +13,7 @@
 #include "debug.h"
 #include "wmi.h"
 #include "wmi-ops.h"
+#include "wmi-tlv.h"
 
 static const struct wiphy_wowlan_support ath10k_wowlan_support = {
 	.flags = WIPHY_WOWLAN_ANY |
@@ -371,6 +372,42 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 			__set_bit(WOW_CSA_IE_EVENT, &wow_mask);
 		}
 
+		/*
+		 * On SDIO "any" also wakes on unicast frames to the station, with
+		 * the events and the router advertisement filter of the vendor
+		 * driver for this chip: a pattern on the station address (802.11
+		 * addr1, offset 4 in native wifi), set here rather than offered to
+		 * user space, which would make mac80211 tear down the Block Ack
+		 * sessions that the firmware owns.
+		 */
+		if (wowlan->any && arvif->is_up && ar->hif.bus == ATH10K_BUS_SDIO) {
+			u8 mask[ETH_ALEN];
+
+			memset(mask, 0xff, sizeof(mask));
+			ret = ath10k_wmi_wow_add_pattern(ar, arvif->vdev_id,
+							 pattern_id,
+							 arvif->vif->addr, mask,
+							 ETH_ALEN, 4);
+			if (ret)
+				ath10k_warn(ar, "failed to add unicast pattern on vdev %i: %d\n",
+					    arvif->vdev_id, ret);
+			else
+				pattern_id++;
+			__set_bit(WOW_PATTERN_MATCH_EVENT, &wow_mask);
+			__set_bit(WOW_HTT_EVENT, &wow_mask);
+			__set_bit(WOW_CLIENT_KICKOUT_EVENT, &wow_mask);
+			__set_bit(WOW_BETTER_AP_EVENT, &wow_mask);
+			__set_bit(WOW_GTK_ERR_EVENT, &wow_mask);
+
+			ret = ath10k_wmi_wow_add_ra_filter(ar, arvif->vdev_id,
+							   ATH10K_WOW_RA_INTERVAL_S);
+			if (ret)
+				ath10k_warn(ar, "failed to add ra filter on vdev %i: %d\n",
+					    arvif->vdev_id, ret);
+			else
+				__set_bit(WOW_RA_MATCH_EVENT, &wow_mask);
+		}
+
 		if (wowlan->magic_pkt)
 			__set_bit(WOW_MAGIC_PKT_RECVD_EVENT, &wow_mask);
 
@@ -698,6 +735,38 @@ static void ath10k_wow_gtk_offload(struct ath10k *ar, bool enable)
 	}
 }
 
+/* Like the vendor driver: while the host sleeps the firmware answers the
+ * ARP requests and the neighbor solicitations for the addresses of the
+ * station, so that the network keeps it reachable.
+ */
+static void ath10k_wow_arp_offload(struct ath10k *ar, bool enable)
+{
+	struct ath10k_vif *arvif;
+	int n, ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	if (!test_bit(WMI_SERVICE_ARPNS_OFFLOAD, ar->wmi.svc_map))
+		return;
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif->vdev_type != WMI_VDEV_TYPE_STA || !arvif->is_up)
+			continue;
+
+		n = 0;
+		if (enable)
+			n = min_t(int, arvif->vif->cfg.arp_addr_cnt,
+				  WMI_TLV_MAX_ARP_OFFLOADS);
+		ret = ath10k_wmi_arp_ns_offload(ar, arvif->vdev_id,
+						arvif->vif->cfg.arp_addr_list, n,
+						enable ? &arvif->ns_offload : NULL,
+						arvif->vif->addr);
+		if (ret)
+			ath10k_warn(ar, "failed to set arp ns offload on vdev %i: %d\n",
+				    arvif->vdev_id, ret);
+	}
+}
+
 void ath10k_wow_op_set_rekey_data(struct ieee80211_hw *hw,
 				  struct ieee80211_vif *vif,
 				  struct cfg80211_gtk_rekey_data *data)
@@ -766,12 +835,14 @@ int ath10k_wow_op_suspend(struct ieee80211_hw *hw,
 	ath10k_wow_set_suspend_dtim(ar, true);
 
 	ath10k_wow_gtk_offload(ar, true);
+	ath10k_wow_arp_offload(ar, true);
 
 	ret = ath10k_wow_enable(ar);
 	if (ret == -EAGAIN) {
 		/* Abort the suspend rather than drop the connection */
 		ath10k_warn(ar, "wow refused by the firmware, aborting suspend\n");
 		ath10k_wow_gtk_offload(ar, false);
+		ath10k_wow_arp_offload(ar, false);
 		ath10k_wow_set_suspend_dtim(ar, false);
 		ath10k_wow_cleanup(ar);
 		mutex_unlock(&ar->conf_mutex);
@@ -795,6 +866,7 @@ wakeup:
 
 restore_dtim:
 	ath10k_wow_gtk_offload(ar, false);
+	ath10k_wow_arp_offload(ar, false);
 	ath10k_wow_set_suspend_dtim(ar, false);
 
 cleanup:
@@ -846,6 +918,7 @@ int ath10k_wow_op_resume(struct ieee80211_hw *hw)
 	}
 
 	ath10k_wow_gtk_offload(ar, false);
+	ath10k_wow_arp_offload(ar, false);
 	ath10k_wow_set_suspend_dtim(ar, false);
 
 	ret = ath10k_wow_nlo_cleanup(ar);

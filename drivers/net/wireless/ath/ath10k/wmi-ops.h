@@ -190,6 +190,12 @@ struct wmi_ops {
 	struct sk_buff *(*gen_gtk_offload)(struct ath10k *ar, u32 vdev_id,
 					   u32 flags, const u8 *kek,
 					   const u8 *kck, u64 replay_ctr);
+	struct sk_buff *(*gen_wow_add_ra_filter)(struct ath10k *ar, u32 vdev_id,
+						 u32 interval);
+	struct sk_buff *(*gen_arp_ns_offload)(struct ath10k *ar, u32 vdev_id,
+					      const __be32 *ipv4, int n_ipv4,
+					      const struct ath10k_ns_offload *ns,
+					      const u8 *mac);
 	struct sk_buff *(*gen_update_fw_tdls_state)(struct ath10k *ar,
 						    u32 vdev_id,
 						    enum wmi_tdls_state state);
@@ -1463,6 +1469,40 @@ ath10k_wmi_gtk_offload(struct ath10k *ar, u32 vdev_id, u32 flags,
 
 	cmd_id = ar->wmi.cmd->gtk_offload_cmdid;
 	return ath10k_wmi_cmd_send(ar, skb, cmd_id);
+}
+
+static inline int
+ath10k_wmi_wow_add_ra_filter(struct ath10k *ar, u32 vdev_id, u32 interval)
+{
+	struct sk_buff *skb;
+
+	if (!ar->wmi.ops->gen_wow_add_ra_filter)
+		return -EOPNOTSUPP;
+
+	skb = ar->wmi.ops->gen_wow_add_ra_filter(ar, vdev_id, interval);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+
+	return ath10k_wmi_cmd_send(ar, skb,
+				   ar->wmi.cmd->wow_add_wake_pattern_cmdid);
+}
+
+static inline int
+ath10k_wmi_arp_ns_offload(struct ath10k *ar, u32 vdev_id,
+			  const __be32 *ipv4, int n_ipv4,
+			  const struct ath10k_ns_offload *ns, const u8 *mac)
+{
+	struct sk_buff *skb;
+
+	if (!ar->wmi.ops->gen_arp_ns_offload)
+		return -EOPNOTSUPP;
+
+	skb = ar->wmi.ops->gen_arp_ns_offload(ar, vdev_id, ipv4, n_ipv4, ns, mac);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+
+	return ath10k_wmi_cmd_send(ar, skb,
+				   ar->wmi.cmd->set_arp_ns_offload_cmdid);
 }
 
 static inline int

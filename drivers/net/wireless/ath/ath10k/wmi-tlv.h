@@ -2427,6 +2427,36 @@ struct wmi_tlv_gtk_offload_cmd {
 	__le64 replay_ctr;
 } __packed;
 
+#define WMI_TLV_MAX_NS_OFFLOADS		2
+#define WMI_TLV_MAX_ARP_OFFLOADS	2
+#define WMI_TLV_ARP_OFFLOAD_FLAGS_VALID	BIT(0)
+#define WMI_TLV_NS_OFFLOAD_FLAGS_VALID		BIT(0)
+#define WMI_TLV_NS_OFFLOAD_FLAGS_MAC_VALID	BIT(1)
+
+/* Followed by arrays of WMI_TLV_MAX_NS_OFFLOADS NS tuples,
+ * WMI_TLV_MAX_ARP_OFFLOADS ARP tuples and num_ns_ext_tuples NS tuples
+ */
+struct wmi_tlv_arp_ns_offload_cmd {
+	__le32 flags;
+	__le32 vdev_id;
+	__le32 num_ns_ext_tuples;
+} __packed;
+
+struct wmi_tlv_arp_offload_tuple {
+	__le32 flags;
+	u8 target_ipaddr[4];
+	u8 remote_ipaddr[4];
+	struct wmi_mac_addr target_mac;
+} __packed;
+
+struct wmi_tlv_ns_offload_tuple {
+	__le32 flags;
+	u8 target_ipaddr[2][16];
+	u8 solicitation_ipaddr[16];
+	u8 remote_ipaddr[16];
+	struct wmi_mac_addr target_mac;
+} __packed;
+
 /* Followed by the IGTK, which this driver does not use */
 struct wmi_tlv_gtk_offload_status_ev {
 	__le32 vdev_id;

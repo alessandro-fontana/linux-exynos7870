@@ -17,6 +17,9 @@ struct ath10k_wow {
 #define ATH10K_WOW_WAKE_MS 2000
 #define ATH10K_WOW_GTK_WAKE_MS 5000
 
+/* router advertisement rate limit of the vendor driver (gRArateLimitInterval) */
+#define ATH10K_WOW_RA_INTERVAL_S 60
+
 #ifdef CONFIG_PM
 
 int ath10k_wow_init(struct ath10k *ar);
