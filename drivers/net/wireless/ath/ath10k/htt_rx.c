@@ -4072,6 +4072,66 @@ out:
 	spin_unlock_bh(&ar->data_lock);
 }
 
+/* Frames the firmware received in WoW, among them the
+ * one that woke the host, come back in HTT_T2H_MSG_TYPE_RX_OFFLOAD_DELIVER_IND
+ * on high latency buses: header dword (msdu count in bits 16-31), then per
+ * msdu struct htt_rx_offload_msdu and the NWifi frame.
+ */
+static void ath10k_htt_rx_offload_deliver_hl(struct ath10k *ar,
+					     struct sk_buff *skb)
+{
+	const u8 *p = skb->data + 4;
+	const u8 *end = skb->data + skb->len;
+	int cnt = get_unaligned_le32(skb->data) >> 16;
+
+	while (cnt-- > 0 && p + sizeof(struct htt_rx_offload_msdu) <= end) {
+		const struct htt_rx_offload_msdu *rx = (const void *)p;
+		u16 len = get_unaligned_le16(&rx->msdu_len);
+		struct ieee80211_rx_status *status;
+		struct ieee80211_hdr *hdr;
+		struct sk_buff *msdu;
+		u8 tid = rx->tid;
+
+		p += sizeof(*rx);
+		if (len < sizeof(struct ieee80211_hdr_3addr) || p + len > end) {
+			ath10k_warn(ar, "offload deliver: bad msdu len %u\n", len);
+			return;
+		}
+
+		msdu = dev_alloc_skb(len + IEEE80211_QOS_CTL_LEN + 8);
+		if (!msdu)
+			return;
+		skb_reserve(msdu, IEEE80211_QOS_CTL_LEN + 4);
+		skb_put_data(msdu, p, len);
+		p += len;
+
+		status = IEEE80211_SKB_RXCB(msdu);
+		memset(status, 0, sizeof(*status));
+		status->flag |= RX_FLAG_NO_SIGNAL_VAL;
+		ath10k_htt_rx_h_rx_offload_prot(status, msdu);
+		ath10k_htt_rx_h_channel(ar, status, NULL, rx->vdev_id);
+
+		hdr = (struct ieee80211_hdr *)msdu->data;
+		if (ieee80211_is_data(hdr->frame_control) &&
+		    !ieee80211_is_data_qos(hdr->frame_control) &&
+		    tid < IEEE80211_NUM_TIDS) {
+			u8 off = ieee80211_hdrlen(hdr->frame_control);
+			__le16 qos = cpu_to_le16(tid);
+
+			hdr->frame_control |= cpu_to_le16(IEEE80211_STYPE_QOS_DATA);
+			skb_push(msdu, IEEE80211_QOS_CTL_LEN);
+			memmove(msdu->data, msdu->data + IEEE80211_QOS_CTL_LEN, off);
+			memcpy(msdu->data + off, &qos, IEEE80211_QOS_CTL_LEN);
+		}
+
+		ath10k_dbg(ar, ATH10K_DBG_HTT, "htt rx offload deliver len %u tid %u\n",
+			   len, tid);
+		local_bh_disable();
+		ieee80211_rx(ar->hw, msdu);
+		local_bh_enable();
+	}
+}
+
 bool ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct sk_buff *skb)
 {
 	struct ath10k_htt *htt = &ar->htt;
@@ -4288,6 +4348,10 @@ bool ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct sk_buff *skb)
 		break;
 	case HTT_T2H_MSG_TYPE_PEER_STATS:
 		ath10k_htt_fetch_peer_stats(ar, skb);
+		break;
+	case HTT_T2H_MSG_TYPE_RX_OFFLOAD_DELIVER_IND:
+		if (ar->bus_param.dev_type == ATH10K_DEV_TYPE_HL)
+			ath10k_htt_rx_offload_deliver_hl(ar, skb);
 		break;
 	case HTT_T2H_MSG_TYPE_EN_STATS:
 	default:
