@@ -1024,7 +1024,12 @@
 	 * SDIO function 1. The bootloader adds local-mac-address from the EFS.
 	 */
 	wifi@1 {
+		compatible = "qcom,ath10k";
 		reg = <1>;
+		interrupts-extended = <&gpa2 2 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "host-wake";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_host_wake>;
 	};
 };
 
@@ -1338,6 +1343,17 @@
 		samsung,pins = "gpa1-3";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS5433_PIN_DRV_FAST_SR1>;
+	};
+
+	/*
+	 * Wi-Fi host wake, as in the vendor device tree (cfg_wlanhostwake, pull
+	 * up): the firmware pulls it low to wake the system.
+	 */
+	wlan_host_wake: wlan-host-wake-pins {
+		samsung,pins = "gpa2-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
 		samsung,pin-drv = <EXYNOS5433_PIN_DRV_FAST_SR1>;
 	};
 
