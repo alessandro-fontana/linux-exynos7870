@@ -6006,6 +6006,9 @@ enum wmi_sta_powersave_param {
 	 * (see enum wmi_sta_ps_param_uapsd)
 	 */
 	WMI_STA_PS_PARAM_UAPSD = 4,
+
+	/* QPower, on by default in the WMI TLV firmware of QCA9377 */
+	WMI_STA_PS_ENABLE_QPOWER = 6,
 };
 
 struct wmi_sta_powersave_param_cmd {

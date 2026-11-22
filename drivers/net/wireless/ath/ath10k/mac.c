@@ -2002,6 +2002,18 @@ static int ath10k_mac_vif_setup_ps(struct ath10k_vif *arvif)
 	ath10k_dbg(ar, ATH10K_DBG_MAC, "mac vdev %d psmode %s\n",
 		   arvif->vdev_id, psmode ? "enable" : "disable");
 
+	/*
+	 * On SDIO legacy power save with QPower off, as the vendor driver for
+	 * this chip (the firmware enables QPower by default).
+	 */
+	if (ar->hif.bus == ATH10K_BUS_SDIO) {
+		ret = ath10k_wmi_set_sta_ps_param(ar, arvif->vdev_id,
+						  WMI_STA_PS_ENABLE_QPOWER, 0);
+		if (ret)
+			ath10k_warn(ar, "failed to disable qpower for vdev %d: %d\n",
+				    arvif->vdev_id, ret);
+	}
+
 	ret = ath10k_wmi_set_psmode(ar, arvif->vdev_id, psmode);
 	if (ret) {
 		ath10k_warn(ar, "failed to set PS Mode %d for vdev %d: %d\n",
@@ -10130,6 +10142,9 @@ int ath10k_mac_register(struct ath10k *ar)
 	ar->hw->txq_data_size = sizeof(struct ath10k_txq);
 
 	ar->hw->max_listen_interval = ATH10K_MAX_HW_LISTEN_INTERVAL;
+	/* The listen interval of the vendor driver for this chip */
+	if (ar->hif.bus == ATH10K_BUS_SDIO)
+		ar->hw->max_listen_interval = 1;
 
 	if (test_bit(WMI_SERVICE_BEACON_OFFLOAD, ar->wmi.svc_map)) {
 		ar->hw->wiphy->flags |= WIPHY_FLAG_AP_PROBE_RESP_OFFLOAD;
