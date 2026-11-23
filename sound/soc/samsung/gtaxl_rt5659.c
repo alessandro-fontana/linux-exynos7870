@@ -15,6 +15,9 @@
  * Copyright (C) 2026 The LineageOS Project
  */
 
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/iio/consumer.h>
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -200,14 +203,39 @@ static const struct snd_soc_dapm_widget gtaxl_dapm_widgets[] = {
 static struct snd_soc_jack gtaxl_headset_jack;
 
 /*
+ * Three- or four-pole plug, as the vendor sec_jack driver tells them
+ * apart: with MICBIAS1 on, the microphone contact is read through
+ * channel 2 of the SoC ADC.  A three-pole plug shorts it to ground; a
+ * headset microphone holds it up.  The vendor zones put the boundary
+ * at 1700 (12-bit raw) and take a zone once it has been seen more than
+ * ten times, 10 ms apart.
+ */
+#define GTAXL_HEADSET_ADC_MIN	1700
+#define GTAXL_JACK_ADC_COUNT	10
+#define GTAXL_JACK_ADC_DELAY_US	10000
+#define GTAXL_MICBIAS_SETTLE_MS	20
+
+struct gtaxl_jack_detect {
+	struct snd_soc_card *card;
+	struct iio_channel *adc;
+	int report;
+};
+
+static struct gtaxl_jack_detect gtaxl_jack_detect;
+
+static int gtaxl_jack_status_check(void *data);
+
+/*
  * Headphone insertion drives gpa0-5 low; the polarity lives in the DT
  * flag, so no software inversion here.  Debounce matches the vendor
  * det-dbtime property.
  */
 static struct snd_soc_jack_gpio gtaxl_jack_gpio = {
-	.name		= "headset-det",
-	.report		= SND_JACK_HEADPHONE,
-	.debounce_time	= 50,
+	.name			= "headset-det",
+	.report			= SND_JACK_HEADSET,
+	.debounce_time		= 50,
+	.data			= &gtaxl_jack_detect,
+	.jack_status_check	= gtaxl_jack_status_check,
 };
 
 /*
@@ -222,17 +250,88 @@ static struct snd_soc_jack_pin gtaxl_jack_pins[] = {
 		.pin	= "SPK",
 		.mask	= SND_JACK_HEADPHONE,
 		.invert	= 1,
+	}, {
+		.pin	= "Headset Mic",
+		.mask	= SND_JACK_MICROPHONE,
 	},
 };
+
+static int gtaxl_jack_classify(struct gtaxl_jack_detect *det)
+{
+	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(det->card);
+	int headset = 0, headphone = 0;
+	int adc = -1, ret, report = SND_JACK_HEADPHONE;
+
+	snd_soc_dapm_force_enable_pin(dapm, "MICBIAS1");
+	snd_soc_dapm_sync(dapm);
+	msleep(GTAXL_MICBIAS_SETTLE_MS);
+
+	while (gpiod_get_value_cansleep(gtaxl_jack_gpio.desc)) {
+		ret = iio_read_channel_raw(det->adc, &adc);
+		if (ret < 0) {
+			dev_warn(det->card->dev,
+				 "jack ADC read failed (%d)\n", ret);
+			break;
+		}
+
+		if (adc >= GTAXL_HEADSET_ADC_MIN) {
+			if (++headset > GTAXL_JACK_ADC_COUNT) {
+				report = SND_JACK_HEADSET;
+				break;
+			}
+		} else if (++headphone > GTAXL_JACK_ADC_COUNT) {
+			break;
+		}
+
+		usleep_range(GTAXL_JACK_ADC_DELAY_US,
+			     GTAXL_JACK_ADC_DELAY_US + 1000);
+	}
+
+	/* From here on DAPM powers MICBIAS1 only to capture from it. */
+	snd_soc_dapm_disable_pin(dapm, "MICBIAS1");
+	snd_soc_dapm_sync(dapm);
+
+	if (!gpiod_get_value_cansleep(gtaxl_jack_gpio.desc))
+		return 0;
+
+	dev_dbg(det->card->dev, "jack: adc %d, %s\n", adc,
+		report == SND_JACK_HEADSET ? "headset" : "headphone");
+
+	return report;
+}
+
+static int gtaxl_jack_status_check(void *data)
+{
+	struct gtaxl_jack_detect *det = data;
+
+	if (!gpiod_get_value_cansleep(gtaxl_jack_gpio.desc)) {
+		det->report = 0;
+		return 0;
+	}
+
+	/*
+	 * Without the ADC, report headphones as before.  A plug already
+	 * classified keeps its type: soc-jack calls this again after every
+	 * system resume, and the plug cannot have changed without the
+	 * detect line going high in between.
+	 */
+	if (!det->adc)
+		det->report = SND_JACK_HEADPHONE;
+	else if (!det->report)
+		det->report = gtaxl_jack_classify(det);
+
+	return det->report;
+}
 
 static int gtaxl_late_probe(struct snd_soc_card *card)
 {
 	int ret;
 
 	gtaxl_jack_gpio.gpiod_dev = card->dev;
+	gtaxl_jack_detect.card = card;
 
 	ret = snd_soc_card_jack_new_pins(card, "Headphone Jack",
-					 SND_JACK_HEADPHONE,
+					 SND_JACK_HEADSET,
 					 &gtaxl_headset_jack,
 					 gtaxl_jack_pins,
 					 ARRAY_SIZE(gtaxl_jack_pins));
@@ -297,6 +396,19 @@ static int gtaxl_audio_probe(struct platform_device *pdev)
 	int ret;
 
 	card->dev = dev;
+
+	/*
+	 * The microphone contact of the jack, read to tell headsets from
+	 * headphones.  Optional: without it the jack reports headphones.
+	 */
+	gtaxl_jack_detect.adc = devm_iio_channel_get(dev, "ear-adc");
+	if (IS_ERR(gtaxl_jack_detect.adc)) {
+		ret = PTR_ERR(gtaxl_jack_detect.adc);
+		gtaxl_jack_detect.adc = NULL;
+		if (ret == -EPROBE_DEFER)
+			return ret;
+		dev_warn(dev, "no jack ADC (%d), headphones only\n", ret);
+	}
 
 	ret = snd_soc_of_parse_card_name(card, "model");
 	if (ret < 0) {
@@ -370,3 +482,4 @@ module_platform_driver(gtaxl_audio_driver);
 
 MODULE_DESCRIPTION("ALSA SoC Samsung gtaxl RT5659 machine driver");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("IIO_CONSUMER");
