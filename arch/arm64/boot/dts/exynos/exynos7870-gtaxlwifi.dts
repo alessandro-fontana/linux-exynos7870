@@ -1284,6 +1284,13 @@
 		 */
 		headset-det-gpios = <&gpa0 5 GPIO_ACTIVE_LOW>;
 
+		/*
+		 * The headset microphone contact, read with MICBIAS1 on to
+		 * tell a headset from headphones (vendor "ear-adc").
+		 */
+		io-channels = <&adc 2>;
+		io-channel-names = "ear-adc";
+
 		audio-routing =
 			"SPK", "SPOL",
 			"SPK", "SPOR",
@@ -1291,6 +1298,7 @@
 			"HP", "HPOR",
 			"RCV", "MONOOUT",
 			"IN1P", "Headset Mic",
+			"IN1P", "MICBIAS1",
 			"IN3P", "MICBIAS2",
 			"IN3P", "Main Mic",
 			"IN3N", "Main Mic";
