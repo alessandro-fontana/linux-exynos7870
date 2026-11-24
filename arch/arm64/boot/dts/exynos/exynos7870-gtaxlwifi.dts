@@ -321,9 +321,6 @@
 	 * The supply is an external DC-DC with a fixed output and no declared
 	 * voltage. It cannot be the vmmc-supply, because the MMC core derives
 	 * the OCR mask from the regulator voltages, so it is kept always on.
-	 *
-	 * WLAN_HOST_WAKE (gpa2-2) is not used: ath10k relies on the in-band
-	 * SDIO interrupt.
 	 */
 	wlan_pwr: regulator-wlan {
 		compatible = "regulator-fixed";
@@ -1011,12 +1008,6 @@
 	cap-sd-highspeed;
 	cap-sdio-irq;
 	keep-power-in-suspend;
-	/*
-	 * WoWLAN: in suspend the firmware wakes the host through the SDIO
-	 * interrupt. The out-of-band line of the vendor kernel (gpa2-2) is not
-	 * driven under ath10k.
-	 */
-	wakeup-source;
 
 	status = "okay";
 
