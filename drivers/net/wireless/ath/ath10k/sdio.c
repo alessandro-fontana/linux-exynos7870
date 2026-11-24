@@ -2006,11 +2006,29 @@ static void ath10k_sdio_hif_stop(struct ath10k *ar)
 
 static int ath10k_sdio_hif_suspend(struct ath10k *ar)
 {
+	struct ath10k_sdio *ar_sdio = ath10k_sdio_priv(ar);
+
+	/*
+	 * The firmware is in WoW. The edge latched while awake arrives here,
+	 * before the wakeup is armed in ath10k_sdio_pm_suspend().
+	 */
+	if (ar_sdio->host_wake_irq && !ar_sdio->host_wake_enabled) {
+		enable_irq(ar_sdio->host_wake_irq);
+		ar_sdio->host_wake_enabled = true;
+	}
+
 	return 0;
 }
 
 static int ath10k_sdio_hif_resume(struct ath10k *ar)
 {
+	struct ath10k_sdio *ar_sdio = ath10k_sdio_priv(ar);
+
+	if (ar_sdio->host_wake_enabled) {
+		disable_irq(ar_sdio->host_wake_irq);
+		ar_sdio->host_wake_enabled = false;
+	}
+
 	switch (ar->state) {
 	case ATH10K_STATE_OFF:
 		ath10k_dbg(ar, ATH10K_DBG_SDIO,
@@ -2154,15 +2172,26 @@ static int ath10k_sdio_pm_suspend(struct device *device)
 	if (!device_may_wakeup(ar->dev))
 		return 0;
 
+	/*
+	 * The sleep timer queues the mailbox sleep request on a workqueue
+	 * that is not frozen. Without MMC_PM_WAKE_SDIO_IRQ the SDIO host
+	 * stops during suspend, and the request would reach it before its
+	 * resume: stop the timer and run what is queued now.
+	 */
+	timer_delete_sync(&ar_sdio->sleep_timer);
+	flush_workqueue(ar_sdio->workqueue);
+
 	ath10k_sdio_set_mbox_sleep(ar, true);
 
 	pm_flag = MMC_PM_KEEP_POWER;
 
 	/*
-	 * With WoWLAN armed the firmware wakes the host through the SDIO
-	 * interrupt, so ask the host to leave it working while suspended.
+	 * With WoWLAN armed and no host-wake line the firmware wakes the host
+	 * through the SDIO interrupt, so ask the host to leave it working
+	 * while suspended. With the line the host can stop, as with the
+	 * vendor driver.
 	 */
-	if (ar->hw->wiphy->wowlan_config &&
+	if (ar->hw->wiphy->wowlan_config && !ar_sdio->host_wake_irq &&
 	    (sdio_get_host_pm_caps(func) & MMC_PM_WAKE_SDIO_IRQ))
 		pm_flag |= MMC_PM_WAKE_SDIO_IRQ;
 
@@ -2174,14 +2203,12 @@ static int ath10k_sdio_pm_suspend(struct device *device)
 		return ret;
 	}
 
-	/* the line is active all the time while awake: only during suspend */
-	if (ar_sdio->host_wake_irq && ar->hw->wiphy->wowlan_config) {
-		enable_irq(ar_sdio->host_wake_irq);
+	if (ar_sdio->host_wake_enabled) {
 		enable_irq_wake(ar_sdio->host_wake_irq);
-		ar_sdio->host_wake_armed = true;
+		WRITE_ONCE(ar_sdio->host_wake_armed, true);
 	}
 
-	return ret;
+	return 0;
 }
 
 static int ath10k_sdio_pm_resume(struct device *device)
@@ -2190,9 +2217,8 @@ static int ath10k_sdio_pm_resume(struct device *device)
 	struct ath10k_sdio *ar_sdio = sdio_get_drvdata(func);
 
 	if (ar_sdio->host_wake_armed) {
+		WRITE_ONCE(ar_sdio->host_wake_armed, false);
 		disable_irq_wake(ar_sdio->host_wake_irq);
-		disable_irq_nosync(ar_sdio->host_wake_irq);
-		ar_sdio->host_wake_armed = false;
 	}
 
 	return 0;
@@ -2542,14 +2568,17 @@ void ath10k_sdio_fw_crashed_dump(struct ath10k *ar)
 
 /*
  * The firmware of some boards signals a wakeup on a separate line rather
- * than through the SDIO interrupt. Armed as a wakeup interrupt it wakes the
- * system by itself, and the data then comes in band after the resume: the
- * handler has nothing to do. It must not report a wakeup event either: the
- * edge latched while the host was awake arrives as soon as the interrupt is
- * enabled at suspend, and would abort every suspend.
+ * than through the SDIO interrupt, which does not work while the SDIO host is
+ * suspended. The data comes in band after the resume: report the wakeup only,
+ * for the edges that come before the system arms the interrupt.
  */
 static irqreturn_t ath10k_sdio_host_wake_irq(int irq, void *data)
 {
+	struct ath10k_sdio *ar_sdio = data;
+
+	if (READ_ONCE(ar_sdio->host_wake_armed))
+		pm_wakeup_hard_event(ar_sdio->ar->dev);
+
 	return IRQ_HANDLED;
 }
 

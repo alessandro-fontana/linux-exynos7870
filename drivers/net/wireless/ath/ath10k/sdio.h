@@ -184,6 +184,7 @@ struct ath10k_mbox_info {
 struct ath10k_sdio {
 	/* separate wakeup line of the firmware, from the device tree */
 	int host_wake_irq;
+	bool host_wake_enabled;
 	bool host_wake_armed;
 
 	struct sdio_func *func;
