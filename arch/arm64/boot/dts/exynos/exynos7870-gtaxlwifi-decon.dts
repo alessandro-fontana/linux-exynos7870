@@ -75,7 +75,7 @@
 	 * bootloader to set the matching compatible, from the panel id it
 	 * reads.
 	 */
-	panel@0 {
+	panel: panel@0 {
 		compatible = "boe,hx8279d-gtaxl", "himax,hx8279";
 		reg = <0>;
 
@@ -92,6 +92,14 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&lcd_rst>;
 	};
+};
+
+/*
+ * Power the touchscreen controller down with the panel and boot it again with
+ * it, as the vendor kernel does on every screen off and on.
+ */
+&touchscreen {
+	panel = <&panel>;
 };
 
 /*

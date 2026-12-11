@@ -1447,7 +1447,7 @@
 
 	status = "okay";
 
-	touchscreen@49 {
+	touchscreen: touchscreen@49 {
 		compatible = "st,stmfts";
 		reg = <0x49>;
 
