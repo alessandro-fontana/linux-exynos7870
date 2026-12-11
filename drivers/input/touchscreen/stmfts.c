@@ -9,6 +9,7 @@
 // required by the FTS8 generation of controllers found on the Galaxy Tab A
 // 10.1 (SM-T580) and relatives.
 
+#include <drm/drm_panel.h>
 #include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/input/mt.h>
@@ -18,6 +19,7 @@
 #include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 /* single byte commands */
 #define STMFTS_READ_STATUS			0x84
@@ -144,6 +146,18 @@ struct stmfts_data {
 	 * controller can do it in hardware.  Exposed as 'key_disable'.
 	 */
 	bool key_disable;
+
+	/*
+	 * With a "panel" property the controller is powered only while the
+	 * panel is on, as the downstream driver does from its framebuffer
+	 * notifier: every screen on is a cold boot of the controller.
+	 * @running is protected by @power_mutex.
+	 */
+	struct drm_panel_follower panel_follower;
+	struct work_struct panel_on_work;
+	struct mutex power_mutex;
+	bool is_panel_follower;
+	bool running;
 
 	u16 chip_id;
 	u16 fw_ver;
@@ -453,9 +467,9 @@ static int stmfts_read_chip_id(struct stmfts_data *sdata)
 	 */
 	if (sdata->reg[1] != STMFTS_CHIP_ID0 ||
 	    sdata->reg[2] != STMFTS_CHIP_ID1)
-		dev_warn(&sdata->client->dev,
-			 "unexpected chip id %02x%02x, continuing anyway\n",
-			 sdata->reg[1], sdata->reg[2]);
+		dev_warn_once(&sdata->client->dev,
+			      "unexpected chip id %02x%02x, continuing anyway\n",
+			      sdata->reg[1], sdata->reg[2]);
 
 	sdata->chip_id = (sdata->reg[1] << 8) | sdata->reg[2];
 
@@ -513,7 +527,7 @@ static int stmfts_read_version(struct stmfts_data *sdata)
  * driver: the warm boot CRC check is disabled by default on FTS8 and has to
  * be turned on after every power on, before the reset that makes it effective.
  */
-static int stmfts_initialise(struct stmfts_data *sdata)
+static int stmfts_initialise(struct stmfts_data *sdata, bool calibrate)
 {
 	unsigned int i;
 	int err = -ENODEV;
@@ -579,14 +593,17 @@ static int stmfts_initialise(struct stmfts_data *sdata)
 	 * status events it produces are then dropped by the flush below.
 	 * The downstream driver does not calibrate at all on its runtime
 	 * reinit path, so this is not needed to make the controller report
-	 * touches, only to make them accurate.
+	 * touches, only to make them accurate, and it is skipped when the
+	 * controller is powered up again with the panel.
 	 */
-	err = stmfts_command(sdata, STMFTS_FULL_FORCE_CALIBRATION);
-	if (err)
-		dev_warn(&sdata->client->dev,
-			 "failed to calibrate: %d\n", err);
-	else
-		stmfts_delay(100);
+	if (calibrate) {
+		err = stmfts_command(sdata, STMFTS_FULL_FORCE_CALIBRATION);
+		if (err)
+			dev_warn(&sdata->client->dev,
+				 "failed to calibrate: %d\n", err);
+		else
+			stmfts_delay(100);
+	}
 
 	err = stmfts_command(sdata, STMFTS_CLEAR_EVENT_STACK);
 	if (err)
@@ -786,6 +803,12 @@ static int stmfts_input_open(struct input_dev *dev)
 {
 	struct stmfts_data *sdata = input_get_drvdata(dev);
 
+	guard(mutex)(&sdata->power_mutex);
+
+	/* an unpowered controller is brought up with the sensing on */
+	if (!sdata->running)
+		return 0;
+
 	return stmfts_command(sdata, STMFTS_MS_MT_SENSE_ON);
 }
 
@@ -793,6 +816,11 @@ static void stmfts_input_close(struct input_dev *dev)
 {
 	struct stmfts_data *sdata = input_get_drvdata(dev);
 	int err;
+
+	guard(mutex)(&sdata->power_mutex);
+
+	if (!sdata->running)
+		return;
 
 	err = stmfts_command(sdata, STMFTS_MS_MT_SENSE_OFF);
 	if (err)
@@ -908,11 +936,19 @@ static ssize_t key_disable_store(struct device *dev,
 	if (err)
 		return err;
 
+	/*
+	 * While the panel is off the controller is unpowered: only record
+	 * the setting, the next power up applies it.
+	 */
+	guard(mutex)(&sdata->power_mutex);
+
 	mutex_lock(&sdata->key_mutex);
 
 	if (sdata->key_disable != disable) {
-		err = stmfts_command(sdata, disable ? STMFTS_MS_KEY_SENSE_OFF :
-						      STMFTS_MS_KEY_SENSE_ON);
+		if (sdata->running)
+			err = stmfts_command(sdata,
+					     disable ? STMFTS_MS_KEY_SENSE_OFF :
+						       STMFTS_MS_KEY_SENSE_ON);
 		if (err) {
 			mutex_unlock(&sdata->key_mutex);
 			return err;
@@ -957,6 +993,141 @@ static struct attribute *stmfts_sysfs_attrs[] = {
 };
 ATTRIBUTE_GROUPS(stmfts_sysfs);
 
+/* following the panel */
+
+/* the contacts held when the controller goes down are never released */
+static void stmfts_release_all(struct stmfts_data *sdata)
+{
+	unsigned int i;
+
+	for (i = 0; i < STMFTS_MAX_FINGERS; i++) {
+		input_mt_slot(sdata->input, i);
+		input_mt_report_slot_inactive(sdata->input);
+	}
+
+	mutex_lock(&sdata->key_mutex);
+
+	if (sdata->key_state) {
+		input_report_key(sdata->input, KEY_MENU, 0);
+		input_report_key(sdata->input, KEY_BACK, 0);
+		sdata->key_state = 0;
+	}
+
+	mutex_unlock(&sdata->key_mutex);
+
+	input_sync(sdata->input);
+}
+
+/*
+ * Power the controller up and bring it out of its own boot, which also
+ * gives it a fresh baseline: what the downstream driver does on every
+ * screen on.
+ */
+static int stmfts_start(struct stmfts_data *sdata)
+{
+	int err;
+
+	guard(mutex)(&sdata->power_mutex);
+
+	if (sdata->running)
+		return 0;
+
+	err = stmfts_power_on(sdata);
+	if (err)
+		return err;
+
+	err = stmfts_initialise(sdata, false);
+	if (err) {
+		stmfts_power_off(sdata);
+		return err;
+	}
+
+	enable_irq(sdata->client->irq);
+	sdata->running = true;
+
+	err = stmfts_enable_interrupts(sdata);
+	if (err)
+		dev_warn(&sdata->client->dev,
+			 "failed to enable the attention output: %d\n", err);
+
+	return 0;
+}
+
+/*
+ * Leaving the controller unpowered is safe only because nothing talks to
+ * it until stmfts_start(): see stmfts_power_cycle() for what it does to
+ * the bus meanwhile.
+ */
+static void stmfts_stop(struct stmfts_data *sdata)
+{
+	int err;
+
+	guard(mutex)(&sdata->power_mutex);
+
+	if (!sdata->running)
+		return;
+
+	err = stmfts_write_reg(sdata, STMFTS_REG_INTERRUPT,
+			       STMFTS_INTERRUPT_DISABLE);
+	if (err)
+		dev_warn(&sdata->client->dev,
+			 "failed to disable the attention output: %d\n", err);
+
+	disable_irq(sdata->client->irq);
+
+	err = stmfts_command(sdata, STMFTS_SLEEP_IN);
+	if (err)
+		dev_warn(&sdata->client->dev,
+			 "failed to put the controller to sleep: %d\n", err);
+
+	stmfts_release_all(sdata);
+	stmfts_power_off(sdata);
+	sdata->running = false;
+}
+
+static void stmfts_panel_on_work(struct work_struct *work)
+{
+	struct stmfts_data *sdata = container_of(work, struct stmfts_data,
+						 panel_on_work);
+	int err;
+
+	err = stmfts_start(sdata);
+	if (err)
+		dev_err(&sdata->client->dev, "failed to power up: %d\n", err);
+}
+
+/* the controller boot takes a while: do not hold up the panel for it */
+static int stmfts_panel_enabled(struct drm_panel_follower *follower)
+{
+	struct stmfts_data *sdata = container_of(follower, struct stmfts_data,
+						 panel_follower);
+
+	schedule_work(&sdata->panel_on_work);
+
+	return 0;
+}
+
+static int stmfts_panel_disabling(struct drm_panel_follower *follower)
+{
+	struct stmfts_data *sdata = container_of(follower, struct stmfts_data,
+						 panel_follower);
+
+	cancel_work_sync(&sdata->panel_on_work);
+	stmfts_stop(sdata);
+
+	return 0;
+}
+
+/*
+ * Follow the enable rather than the prepare: the downstream driver powers
+ * the controller from the unblank, with the panel already lit, so the
+ * baseline is taken with the panel driving its own noise.
+ */
+static const struct drm_panel_follower_funcs stmfts_panel_follower_funcs = {
+	.panel_enabled = stmfts_panel_enabled,
+	.panel_disabling = stmfts_panel_disabling,
+};
+
 /* probe */
 
 static int stmfts_probe(struct i2c_client *client)
@@ -975,6 +1146,9 @@ static int stmfts_probe(struct i2c_client *client)
 	sdata->client = client;
 	mutex_init(&sdata->mutex);
 	mutex_init(&sdata->key_mutex);
+	mutex_init(&sdata->power_mutex);
+	INIT_WORK(&sdata->panel_on_work, stmfts_panel_on_work);
+	sdata->is_panel_follower = drm_is_panel_follower(&client->dev);
 
 	sdata->avdd = devm_regulator_get(&client->dev, "avdd");
 	if (IS_ERR(sdata->avdd))
@@ -1044,7 +1218,7 @@ static int stmfts_probe(struct i2c_client *client)
 	if (err)
 		return err;
 
-	err = stmfts_initialise(sdata);
+	err = stmfts_initialise(sdata, true);
 	if (err) {
 		/*
 		 * Never leave the bus with an unpowered controller on it:
@@ -1059,11 +1233,26 @@ static int stmfts_probe(struct i2c_client *client)
 		return err;
 
 	enable_irq(client->irq);
+	sdata->running = true;
 
 	err = stmfts_enable_interrupts(sdata);
 	if (err)
 		dev_err(&client->dev,
 			"failed to enable the attention output: %d\n", err);
+
+	/*
+	 * Added last, once the controller is running: with the panel already
+	 * on, the follower is called back straight away and finds nothing to
+	 * do.
+	 */
+	if (sdata->is_panel_follower) {
+		sdata->panel_follower.funcs = &stmfts_panel_follower_funcs;
+		err = drm_panel_add_follower(&client->dev,
+					     &sdata->panel_follower);
+		if (err)
+			return dev_err_probe(&client->dev, err,
+					     "failed to follow the panel\n");
+	}
 
 	return 0;
 }
@@ -1078,6 +1267,15 @@ static void stmfts_remove(struct i2c_client *client)
 {
 	struct stmfts_data *sdata = i2c_get_clientdata(client);
 	int err;
+
+	if (sdata->is_panel_follower) {
+		drm_panel_remove_follower(&sdata->panel_follower);
+		cancel_work_sync(&sdata->panel_on_work);
+	}
+
+	/* an unpowered controller already is in a state to start from */
+	if (!sdata->running)
+		return;
 
 	err = stmfts_write_reg(sdata, STMFTS_REG_INTERRUPT,
 			       STMFTS_INTERRUPT_DISABLE);
@@ -1104,6 +1302,10 @@ static int stmfts_suspend(struct device *dev)
 	struct stmfts_data *sdata = dev_get_drvdata(dev);
 	int err;
 
+	/* the panel goes off before the system sleeps, and the controller too */
+	if (sdata->is_panel_follower)
+		return 0;
+
 	disable_irq(sdata->client->irq);
 
 	err = stmfts_command(sdata, STMFTS_MS_MT_SENSE_OFF);
@@ -1123,6 +1325,9 @@ static int stmfts_resume(struct device *dev)
 {
 	struct stmfts_data *sdata = dev_get_drvdata(dev);
 	int err;
+
+	if (sdata->is_panel_follower)
+		return 0;
 
 	err = stmfts_command(sdata, STMFTS_SLEEP_OUT);
 	if (err) {
