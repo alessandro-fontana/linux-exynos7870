@@ -13,6 +13,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/extcon-provider.h>
@@ -51,6 +52,7 @@ struct sm5502_muic_info {
 	bool irq_attach;
 	bool irq_detach;
 	unsigned int prev_cable_type;
+	bool usb_awake;
 	struct work_struct irq_work;
 
 	struct mutex mutex;
@@ -504,6 +506,27 @@ static unsigned int sm5502_muic_get_cable_type(struct sm5502_muic_info *info)
 	return cable_type;
 }
 
+/*
+ * Keep the system awake while a USB host is on the other end of the cable,
+ * as the vendor kernel does. In s2idle the USB device controller drops off
+ * the bus, so the host sees a disconnect at every suspend and a new device
+ * at every wakeup. Writing "disabled" to the power/wakeup attribute of this
+ * device lets the system suspend with the cable attached.
+ */
+static void sm5502_muic_update_usb_wakeup(struct sm5502_muic_info *info)
+{
+	bool usb = extcon_get_state(info->edev, EXTCON_USB) > 0;
+
+	if (usb == info->usb_awake)
+		return;
+
+	info->usb_awake = usb;
+	if (usb)
+		pm_stay_awake(info->dev);
+	else
+		pm_relax(info->dev);
+}
+
 static int sm5502_muic_cable_handler(struct sm5502_muic_info *info,
 				     bool attached)
 {
@@ -578,6 +601,8 @@ static int sm5502_muic_cable_handler(struct sm5502_muic_info *info,
 					attached);
 	if (id == EXTCON_CHG_USB_CDP)
 		extcon_set_state_sync(info->edev, EXTCON_USB, attached);
+
+	sm5502_muic_update_usb_wakeup(info);
 
 	return 0;
 }
@@ -939,6 +964,10 @@ static int sm5022_muic_i2c_probe(struct i2c_client *i2c)
 		dev_err(info->dev, "failed to register extcon device\n");
 		return ret;
 	}
+
+	ret = devm_device_init_wakeup(info->dev);
+	if (ret)
+		return ret;
 
 	/*
 	 * Detect accessory after completing the initialization of platform
