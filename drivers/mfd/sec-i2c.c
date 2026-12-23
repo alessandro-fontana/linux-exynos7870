@@ -17,6 +17,7 @@
 #include <linux/mfd/samsung/s2mps14.h>
 #include <linux/mfd/samsung/s2mps15.h>
 #include <linux/mfd/samsung/s2mpu02.h>
+#include <linux/mfd/samsung/s2mpu05.h>
 #include <linux/mfd/samsung/s2mu005.h>
 #include <linux/mfd/samsung/s5m8767.h>
 #include <linux/module.h>
@@ -60,6 +61,17 @@ static bool s2mpu02_volatile(struct device *dev, unsigned int reg)
 	case S2MPU02_REG_INT1M:
 	case S2MPU02_REG_INT2M:
 	case S2MPU02_REG_INT3M:
+		return false;
+	default:
+		return true;
+	}
+}
+
+static bool s2mpu05_volatile(struct device *dev, unsigned int reg)
+{
+	switch (reg) {
+	case S2MPU05_REG_B1CTRL1 ... S2MPU05_REG_B5CTRL2:
+	case S2MPU05_REG_L1CTRL ... S2MPU05_REG_L35CTRL:
 		return false;
 	default:
 		return true;
@@ -141,6 +153,11 @@ static const struct regmap_config s2mpu02_regmap_config = {
 static const struct regmap_config s2mpu05_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
+
+	.max_register = S2MPU05_REG_SELMIF,
+	.volatile_reg = s2mpu05_volatile,
+	/* Drops the entry if a write fails, so a voltage is never assumed */
+	.cache_type = REGCACHE_FLAT_S,
 };
 
 static const struct regmap_config s2mu005_regmap_config = {
