@@ -425,6 +425,10 @@ static void dw_mci_exynos_set_ios(struct dw_mci *host, struct mmc_ios *ios)
 	case MMC_TIMING_UHS_SDR50:
 		clksel = (priv->sdr_timing & 0xfff8ffff) |
 			(priv->ciu_div << 16);
+		/* A card kept powered in suspend is not tuned again on resume */
+		if (host->mmc->card)
+			clksel = SDMMC_CLKSEL_UP_SAMPLE(clksel,
+							priv->tuned_sample);
 		break;
 	case MMC_TIMING_UHS_DDR50:
 		clksel = (priv->ddr_timing & 0xfff8ffff) |
