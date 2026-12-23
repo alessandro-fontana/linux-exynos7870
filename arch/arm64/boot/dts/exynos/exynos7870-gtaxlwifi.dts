@@ -1010,6 +1010,7 @@
 	non-removable;
 	cap-sd-highspeed;
 	cap-sdio-irq;
+	sd-uhs-sdr50;
 	keep-power-in-suspend;
 
 	status = "okay";
