@@ -6,7 +6,7 @@
  * Only the display part of the base DTS changes. simpledrm and the DECON cannot
  * share the bootloader framebuffer, so a board uses one DTB or the other.
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include "exynos7870-gtaxlwifi.dts"

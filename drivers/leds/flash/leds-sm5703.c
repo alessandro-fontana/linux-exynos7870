@@ -12,7 +12,7 @@
  * shared with the charger, so it is saved when the LED turns on and put
  * back when it turns off.
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/bitfield.h>

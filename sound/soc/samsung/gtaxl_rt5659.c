@@ -12,7 +12,7 @@
  *
  * with the CPU as clock provider.
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/delay.h>

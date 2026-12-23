@@ -10,7 +10,7 @@
  * 2x2 binned 1640x1228 mode at 30 fps, both from a 26 MHz clock. The two
  * modes share the PLL settings, hence one link frequency.
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/clk.h>

@@ -24,7 +24,7 @@
  * and configures itself again in its own runtime resume, which a stream
  * startup triggers after the wrapper's.
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/clk.h>

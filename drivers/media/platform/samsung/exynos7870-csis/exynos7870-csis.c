@@ -23,7 +23,7 @@
  * under memory load the DMA drains the last lines of frame N after the
  * link has started frame N+1.
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/bitfield.h>

@@ -10,7 +10,7 @@
  *
  * Copyright (C) 2022 Markuss Broks <markuss.broks@gmail.com>
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/delay.h>

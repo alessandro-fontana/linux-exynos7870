@@ -10,7 +10,7 @@
  * 10.1 (2016), fimc-is-cis-sr259-setA.h: it is the only mode the vendor
  * uses, 1632x1228 at 30 fps from a 26 MHz clock.
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/clk.h>

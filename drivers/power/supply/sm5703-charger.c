@@ -5,7 +5,7 @@
  * Derived from the vendor driver drivers/battery_v2/sm5703_charger.c:
  *   Copyright (C) 2013 Silicon Mitus Technology Corp.
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/bitfield.h>

@@ -4,7 +4,7 @@
  *
  * Copyright (C) 2022 Markuss Broks <markuss.broks@gmail.com>
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #ifndef __MFD_SM5703_H__

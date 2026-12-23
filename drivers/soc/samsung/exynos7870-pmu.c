@@ -15,7 +15,7 @@
  *
  * CPU_OFF (hotplug) needs none of this: the firmware programs the PMU itself.
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/bits.h>

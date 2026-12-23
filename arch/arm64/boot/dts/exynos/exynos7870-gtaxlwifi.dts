@@ -17,7 +17,7 @@
  * Based on arch/arm64/boot/dts/exynos/exynos7870-j6lte.dts
  * (Kaustabh Chakraborty)
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 /dts-v1/;

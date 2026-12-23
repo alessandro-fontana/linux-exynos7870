@@ -17,7 +17,7 @@
  *   Copyright (C) 2013 Samsung Electronics, Dongik Sin <dongik.sin@samsung.com>
  *   Copyright (C) 2015 Silicon Mitus, SW Jung
  *
- * Copyright (C) 2026 The LineageOS Project
+ * SPDX-FileCopyrightText: The LineageOS Project
  */
 
 #include <linux/bits.h>
