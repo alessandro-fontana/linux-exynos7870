@@ -747,6 +747,7 @@
 &hsi2c0 {
 	#address-cells = <1>;
 	#size-cells = <0>;
+	clock-frequency = <400000>;
 	status = "okay";
 
 	pmic@66 {
