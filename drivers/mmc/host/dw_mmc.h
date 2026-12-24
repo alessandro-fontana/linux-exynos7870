@@ -101,6 +101,7 @@ struct dw_mci_dma_slave {
  * @current_speed: Configured rate of the controller.
  * @minimum_speed: Stored minimum rate of the controller.
  * @fifoth_val: The value of FIFOTH register.
+ * @idle_pio_irqs: RXDR/TXDR interrupts in a row with no PIO data to move.
  * @verid: Denote Version ID.
  * @dev: Device associated with the MMC controller.
  * @drv_data: Driver specific data for identified variant of the controller
@@ -208,6 +209,7 @@ struct dw_mci {
 	u32			current_speed;
 	u32			minimum_speed;
 	u32			fifoth_val;
+	unsigned int		idle_pio_irqs;
 	u16			verid;
 	struct device		*dev;
 	const struct dw_mci_drv_data	*drv_data;

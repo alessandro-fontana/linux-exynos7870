@@ -1089,6 +1089,7 @@ static void dw_mci_submit_data(struct dw_mci *host, struct mmc_data *data)
 		temp = mci_readl(host, INTMASK);
 		temp |= SDMMC_INT_TXDR | SDMMC_INT_RXDR;
 		mci_writel(host, INTMASK, temp);
+		host->idle_pio_irqs = 0;
 		spin_unlock_irqrestore(&host->irq_lock, irqflags);
 
 		temp = mci_readl(host, CTRL);
@@ -2670,6 +2671,37 @@ static void dw_mci_handle_cd(struct dw_mci *host)
 		msecs_to_jiffies(host->detect_delay_ms));
 }
 
+/*
+ * RXDR and TXDR follow the FIFO level: with no PIO data left to move, clearing
+ * them does not help and they can fire again at once, forever if the card holds
+ * the transfer. Mask them then; dw_mci_submit_data() unmasks them, after it has
+ * set host->sg, for the next PIO transfer.
+ */
+#define DW_MCI_MAX_IDLE_PIO_IRQS	1000
+
+static void dw_mci_check_idle_pio(struct dw_mci *host, u32 pending)
+{
+	bool storm = false;
+	u32 temp;
+
+	spin_lock(&host->irq_lock);
+	if (host->sg) {
+		host->idle_pio_irqs = 0;
+	} else if (++host->idle_pio_irqs > DW_MCI_MAX_IDLE_PIO_IRQS) {
+		temp = mci_readl(host, INTMASK);
+		temp &= ~(SDMMC_INT_RXDR | SDMMC_INT_TXDR);
+		mci_writel(host, INTMASK, temp);
+		host->idle_pio_irqs = 0;
+		storm = true;
+	}
+	spin_unlock(&host->irq_lock);
+
+	if (storm)
+		dev_warn_ratelimited(host->dev,
+				     "FIFO interrupt storm masked, pending 0x%08x, status 0x%08x\n",
+				     pending, mci_readl(host, STATUS));
+}
+
 static irqreturn_t dw_mci_interrupt(int irq, void *dev_id)
 {
 	struct dw_mci *host = dev_id;
@@ -2759,6 +2791,9 @@ static irqreturn_t dw_mci_interrupt(int irq, void *dev_id)
 			if (host->dir_status == MMC_DATA_WRITE && host->sg)
 				dw_mci_write_data_pio(host);
 		}
+
+		if (pending & (SDMMC_INT_RXDR | SDMMC_INT_TXDR))
+			dw_mci_check_idle_pio(host, pending);
 
 		if (pending & SDMMC_INT_CMD_DONE) {
 			spin_lock(&host->irq_lock);
