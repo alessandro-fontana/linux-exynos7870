@@ -281,7 +281,7 @@ void s5p_mfc_dec_drop_header(struct s5p_mfc_ctx *ctx)
 {
 	if (ctx->hdr_buf.virt)
 		s5p_mfc_release_generic_buf(ctx->dev, &ctx->hdr_buf);
-	kfree(ctx->hdr);
+	kvfree(ctx->hdr);
 	ctx->hdr = NULL;
 	ctx->hdr_len = 0;
 	ctx->reparse = false;
@@ -672,7 +672,8 @@ static int reqbufs_capture(struct s5p_mfc_dev *dev, struct s5p_mfc_ctx *ctx,
 				s5p_mfc_release_generic_buf(dev, &ctx->hdr_buf);
 			ctx->reparse = false;
 			if (ctx->hdr) {
-				ctx->hdr_buf.size = ALIGN(ctx->dec_src_buf_size, 512);
+				/* 512 bytes the firmware may read past the data */
+				ctx->hdr_buf.size = PAGE_ALIGN(ctx->hdr_len + 512);
 				if (!s5p_mfc_alloc_generic_buf(dev, BANK_L_CTX,
 							       &ctx->hdr_buf)) {
 					memcpy(ctx->hdr_buf.virt, ctx->hdr,
@@ -961,7 +962,6 @@ static int vidioc_g_selection(struct file *file, void *priv,
 			      struct v4l2_selection *s)
 {
 	struct s5p_mfc_ctx *ctx = file_to_ctx(file);
-	struct s5p_mfc_dev *dev = ctx->dev;
 	u32 left, right, top, bottom;
 	u32 width, height;
 
@@ -977,10 +977,10 @@ static int vidioc_g_selection(struct file *file, void *priv,
 	}
 	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_H264 ||
 	    ctx->src_fmt->fourcc == V4L2_PIX_FMT_HEVC) {
-		left = s5p_mfc_hw_call(dev->mfc_ops, get_crop_info_h, ctx);
+		left = ctx->crop_info_h;
 		right = left >> S5P_FIMV_SHARED_CROP_RIGHT_SHIFT;
 		left = left & S5P_FIMV_SHARED_CROP_LEFT_MASK;
-		top = s5p_mfc_hw_call(dev->mfc_ops, get_crop_info_v, ctx);
+		top = ctx->crop_info_v;
 		bottom = top >> S5P_FIMV_SHARED_CROP_BOTTOM_SHIFT;
 		top = top & S5P_FIMV_SHARED_CROP_TOP_MASK;
 		width = ctx->img_width - left - right;
@@ -1074,6 +1074,9 @@ static int vidioc_decoder_cmd(struct file *file, void *priv,
 			ctx->state = MFCINST_RUNNING;
 		spin_unlock_irqrestore(&dev->irqlock, flags);
 		vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
+		if (s5p_mfc_ctx_ready(ctx))
+			set_work_bit_irqsave(ctx);
+		s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
 		break;
 	default:
 		return -EINVAL;
@@ -1415,20 +1418,20 @@ static void s5p_mfc_buf_queue(struct vb2_buffer *vb)
 					vb2_get_plane_payload(vb, 0));
 
 			if (vaddr && len) {
-				ctx->hdr = kmemdup(vaddr, len, GFP_KERNEL);
+				ctx->hdr = kvmemdup(vaddr, len, GFP_KERNEL);
 				if (ctx->hdr)
 					ctx->hdr_len = len;
 			}
 		}
 		mfc_buf = &ctx->src_bufs[vb->index];
-		mfc_buf->flags &= ~MFC_BUF_FLAG_USED;
+		mfc_buf->flags &= ~(MFC_BUF_FLAG_USED | MFC_BUF_FLAG_EOS);
 		spin_lock_irqsave(&dev->irqlock, flags);
 		list_add_tail(&mfc_buf->list, &ctx->src_queue);
 		ctx->src_queue_cnt++;
 		spin_unlock_irqrestore(&dev->irqlock, flags);
 	} else if (vq->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		mfc_buf = &ctx->dst_bufs[vb->index];
-		mfc_buf->flags &= ~MFC_BUF_FLAG_USED;
+		mfc_buf->flags &= ~(MFC_BUF_FLAG_USED | MFC_BUF_FLAG_EOS);
 		/* Mark destination as available for use by MFC */
 		spin_lock_irqsave(&dev->irqlock, flags);
 		set_bit(vb->index, &ctx->dec_dst_flag);
