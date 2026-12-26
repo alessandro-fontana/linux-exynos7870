@@ -1342,7 +1342,6 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 	unsigned long flags;
 	struct s5p_mfc_ctx *ctx = vb2_get_drv_priv(q);
 	struct s5p_mfc_dev *dev = ctx->dev;
-	int aborted = 0;
 
 	spin_lock_irqsave(&dev->irqlock, flags);
 	if ((ctx->state == MFCINST_FINISHING ||
@@ -1352,10 +1351,14 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 		spin_unlock_irqrestore(&dev->irqlock, flags);
 		s5p_mfc_wait_for_done_ctx(ctx,
 					S5P_MFC_R2H_CMD_FRAME_DONE_RET, 0);
-		aborted = 1;
 		spin_lock_irqsave(&dev->irqlock, flags);
+		/* Before the check below: the pictures must be flushed too. */
+		ctx->state = MFCINST_RUNNING;
 	}
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		/* The rest of a drain is dropped, as in start_streaming. */
+		if (ctx->state == MFCINST_FINISHING)
+			ctx->state = MFCINST_RUNNING;
 		s5p_mfc_cleanup_queue(&ctx->dst_queue, &ctx->vq_dst);
 		INIT_LIST_HEAD(&ctx->dst_queue);
 		ctx->dst_queue_cnt = 0;
@@ -1378,8 +1381,6 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 		INIT_LIST_HEAD(&ctx->src_queue);
 		ctx->src_queue_cnt = 0;
 	}
-	if (aborted)
-		ctx->state = MFCINST_RUNNING;
 	spin_unlock_irqrestore(&dev->irqlock, flags);
 }
 
