@@ -469,6 +469,9 @@
  * on that unit, INT at 400 MHz plus 25 mV, so the memory controller and
  * the bus are never undervolted while the GPU idles. The bootloader
  * rewrites all of these with the values of the chip it runs on.
+ *
+ * opp-suspend: BUCK2 stays on in system suspend, so an idle GPU must not
+ * leave it at the voltage of the last OPP it used.
  */
 &gpu {
 	status = "okay";
@@ -482,6 +485,7 @@
 		opp-343000000 {
 			opp-hz = /bits/ 64 <343000000>;
 			opp-microvolt = <793750>;
+			opp-suspend;
 		};
 
 		opp-450000000 {
