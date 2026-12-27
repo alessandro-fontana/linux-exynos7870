@@ -1068,12 +1068,11 @@
 
 	status = "okay";
 
-	/*
-	 * Nothing reports a role to the dwc3 role switch, and without one the
-	 * UDC is not registered: force peripheral mode.
-	 */
+	/* The MUIC tells an OTG cable, and the role follows it. */
 	usb@0 {
-		dr_mode = "peripheral";
+		/delete-property/ usb-role-switch;
+		dr_mode = "otg";
+		extcon = <&muic>;
 	};
 };
 
