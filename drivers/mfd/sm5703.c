@@ -21,18 +21,124 @@
 #include <linux/mfd/sm5703.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regmap.h>
 
 /*
+ * The charger, USB OTG and the flash LED share one operation mode field and
+ * one boost converter. What each of them wants is kept here, and the mode
+ * and the boost voltage follow from the three together.
+ */
+struct sm5703 {
+	struct regmap *regmap;
+	struct mutex lock;	/* the fields below and the mode registers */
+	enum sm5703_led_mode led;
+	bool charging;
+	bool otg;
+};
+
+/* Call with sm5703->lock held. The combinations are the vendor driver's. */
+static int sm5703_update_mode(struct sm5703 *sm5703)
+{
+	unsigned int bstout = SM5703_FLEDCNTL6_BSTOUT_4P5V;
+	unsigned int mode, status5;
+	int ret;
+
+	if (sm5703->otg)
+		bstout = sm5703->led == SM5703_LED_OFF ?
+			 SM5703_FLEDCNTL6_BSTOUT_5P0V :
+			 SM5703_FLEDCNTL6_BSTOUT_5P1V;
+
+	if (sm5703->led == SM5703_LED_FLASH) {
+		mode = SM5703_CNTL_OPERATION_MODE_FLASH_BOOST;
+	} else if (sm5703->otg) {
+		mode = SM5703_CNTL_OPERATION_MODE_USB_OTG;
+	} else if (sm5703->led == SM5703_LED_TORCH) {
+		/* The torch runs from VBUS when there is one. */
+		ret = regmap_read(sm5703->regmap, SM5703_REG_STATUS5, &status5);
+		if (ret)
+			return ret;
+
+		mode = status5 & SM5703_STATUS5_VBUSOK ?
+		       SM5703_CNTL_OPERATION_MODE_CHARGING_ON :
+		       SM5703_CNTL_OPERATION_MODE_FLASH_BOOST;
+	} else {
+		mode = sm5703->charging ?
+		       SM5703_CNTL_OPERATION_MODE_CHARGING_ON :
+		       SM5703_CNTL_OPERATION_MODE_CHARGING_OFF;
+	}
+
+	ret = regmap_update_bits(sm5703->regmap, SM5703_REG_FLEDCNTL6,
+				 SM5703_FLEDCNTL6_BSTOUT, bstout);
+	if (ret)
+		return ret;
+
+	return regmap_update_bits(sm5703->regmap, SM5703_REG_CNTL,
+				  SM5703_CNTL_OPERATION_MODE_MASK, mode);
+}
+
+int sm5703_set_charging(struct device *dev, bool on)
+{
+	struct sm5703 *sm5703 = dev_get_drvdata(dev);
+
+	guard(mutex)(&sm5703->lock);
+	sm5703->charging = on;
+
+	return sm5703_update_mode(sm5703);
+}
+EXPORT_SYMBOL_GPL(sm5703_set_charging);
+
+/* Feed VBUS from the battery, up to 1.2 A as the vendor driver allows. */
+int sm5703_set_otg(struct device *dev, bool on)
+{
+	struct sm5703 *sm5703 = dev_get_drvdata(dev);
+	int ret;
+
+	guard(mutex)(&sm5703->lock);
+
+	if (on) {
+		ret = regmap_update_bits(sm5703->regmap,
+					 SM5703_REG_OTGCURRENTCNTL,
+					 SM5703_OTGCURRENTCNTL_OTGCURRENT,
+					 SM5703_OTGCURRENTCNTL_1200MA);
+		if (ret)
+			return ret;
+
+		ret = regmap_clear_bits(sm5703->regmap, SM5703_REG_Q3LIMITCNTL,
+					SM5703_Q3LIMITCNTL_BST_IQ3LIMIT);
+		if (ret)
+			return ret;
+	}
+
+	sm5703->otg = on;
+
+	return sm5703_update_mode(sm5703);
+}
+EXPORT_SYMBOL_GPL(sm5703_set_otg);
+
+int sm5703_set_led_mode(struct device *dev, enum sm5703_led_mode led)
+{
+	struct sm5703 *sm5703 = dev_get_drvdata(dev);
+
+	guard(mutex)(&sm5703->lock);
+	sm5703->led = led;
+
+	return sm5703_update_mode(sm5703);
+}
+EXPORT_SYMBOL_GPL(sm5703_set_led_mode);
+
+/*
  * The charger watches the interrupts that tell it charging has started
- * or finished.  mfd_add_devices() turns these into real interrupt
- * numbers against the regmap-irq domain passed to it, so the values
- * here are indices into sm5703_irqs below, not virqs.
+ * or finished, or that the OTG supply has failed.  mfd_add_devices()
+ * turns these into real interrupt numbers against the regmap-irq domain
+ * passed to it, so the values here are indices into sm5703_irqs below,
+ * not virqs.
  */
 static const struct resource sm5703_charger_resources[] = {
 	DEFINE_RES_IRQ_NAMED(SM5703_IRQ_CHGON, "CHGON"),
 	DEFINE_RES_IRQ_NAMED(SM5703_IRQ_TOPOFF, "TOPOFF"),
 	DEFINE_RES_IRQ_NAMED(SM5703_IRQ_DONE, "DONE"),
+	DEFINE_RES_IRQ_NAMED(SM5703_IRQ_OTGFAIL, "OTGFAIL"),
 };
 
 static const struct mfd_cell sm5703_cells[] = {
@@ -92,6 +198,7 @@ static int sm5703_i2c_probe(struct i2c_client *i2c)
 	struct device *dev = &i2c->dev;
 	struct regmap_irq_chip_data *irq_data;
 	struct gpio_desc *reset_gpio;
+	struct sm5703 *sm5703;
 	struct regmap *regmap;
 	unsigned int dev_id;
 	int ret;
@@ -100,6 +207,19 @@ static int sm5703_i2c_probe(struct i2c_client *i2c)
 	if (IS_ERR(regmap))
 		return dev_err_probe(dev, PTR_ERR(regmap),
 				     "Failed to allocate the register map\n");
+
+	sm5703 = devm_kzalloc(dev, sizeof(*sm5703), GFP_KERNEL);
+	if (!sm5703)
+		return -ENOMEM;
+
+	ret = devm_mutex_init(dev, &sm5703->lock);
+	if (ret)
+		return ret;
+
+	/* The charger is on out of reset, and stays so without its driver. */
+	sm5703->regmap = regmap;
+	sm5703->charging = true;
+	i2c_set_clientdata(i2c, sm5703);
 
 	/*
 	 * The reset line is wired to the chip's MRSTB pin.  Deasserting it

@@ -9,8 +9,7 @@
  *
  * The LED needs the boost: in flash mode always, in movie mode unless VBUS
  * is present, as the vendor driver does. The operation mode of the chip is
- * shared with the charger, so it is saved when the LED turns on and put
- * back when it turns off.
+ * shared with the charger and USB OTG, so the PMIC driver sets it.
  *
  * SPDX-FileCopyrightText: The LineageOS Project
  */
@@ -45,10 +44,6 @@
 #define SM5703_IFLED_MASK		GENMASK(4, 0)
 #define SM5703_IMLED_MASK		GENMASK(4, 0)
 
-/* FLEDCNTL6: boost output voltage */
-#define SM5703_BSTOUT_MASK		GENMASK(3, 0)
-#define SM5703_BSTOUT_4P5V		0x05
-
 #define SM5703_TORCH_MIN_UA		10000
 #define SM5703_TORCH_STEP_UA		10000
 #define SM5703_TORCH_MAX_UA		320000
@@ -70,7 +65,6 @@ struct sm5703_flash {
 	u32 flash_code;
 	u32 flash_timeout_us;
 	unsigned int fleden;
-	unsigned int saved_mode;
 };
 
 static struct sm5703_flash *to_sm5703_flash(struct led_classdev_flash *fled)
@@ -89,20 +83,10 @@ static u32 sm5703_flash_code(u32 ua)
 	return (((ma - 700) / 50) + 0x0f) & SM5703_IFLED_MASK;
 }
 
-static bool sm5703_vbus_present(struct sm5703_flash *flash)
-{
-	unsigned int status;
-
-	if (regmap_read(flash->regmap, SM5703_REG_STATUS5, &status))
-		return false;
-
-	return status & SM5703_STATUS5_VBUSOK;
-}
-
-/* Switch the LED to @fleden, taking or giving back the operation mode. */
+/* Switch the LED to @fleden, with the operation mode it needs. */
 static int sm5703_flash_set_mode(struct sm5703_flash *flash, unsigned int fleden)
 {
-	unsigned int mode;
+	struct device *pmic = flash->dev->parent;
 	int ret;
 
 	if (fleden == flash->fleden)
@@ -111,36 +95,15 @@ static int sm5703_flash_set_mode(struct sm5703_flash *flash, unsigned int fleden
 	if (fleden == SM5703_FLEDEN_OFF) {
 		ret = regmap_update_bits(flash->regmap, SM5703_REG_FLEDCNTL1,
 					 SM5703_FLEDEN_MASK, SM5703_FLEDEN_OFF);
-		if (ret)
-			return ret;
-
-		ret = regmap_update_bits(flash->regmap, SM5703_REG_CNTL,
-					 SM5703_CNTL_OPERATION_MODE_MASK,
-					 flash->saved_mode);
+		if (!ret)
+			ret = sm5703_set_led_mode(pmic, SM5703_LED_OFF);
 		if (!ret)
 			flash->fleden = fleden;
 		return ret;
 	}
 
-	if (flash->fleden == SM5703_FLEDEN_OFF) {
-		ret = regmap_read(flash->regmap, SM5703_REG_CNTL, &mode);
-		if (ret)
-			return ret;
-		flash->saved_mode = mode & SM5703_CNTL_OPERATION_MODE_MASK;
-	}
-
-	ret = regmap_update_bits(flash->regmap, SM5703_REG_FLEDCNTL6,
-				 SM5703_BSTOUT_MASK, SM5703_BSTOUT_4P5V);
-	if (ret)
-		return ret;
-
-	if (fleden == SM5703_FLEDEN_MOVIE && sm5703_vbus_present(flash))
-		mode = SM5703_CNTL_OPERATION_MODE_CHARGING_ON;
-	else
-		mode = SM5703_CNTL_OPERATION_MODE_FLASH_BOOST;
-
-	ret = regmap_update_bits(flash->regmap, SM5703_REG_CNTL,
-				 SM5703_CNTL_OPERATION_MODE_MASK, mode);
+	ret = sm5703_set_led_mode(pmic, fleden == SM5703_FLEDEN_FLASH ?
+				  SM5703_LED_FLASH : SM5703_LED_TORCH);
 	if (ret)
 		return ret;
 

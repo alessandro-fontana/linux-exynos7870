@@ -231,9 +231,7 @@ static int sm5703_charger_enable(struct sm5703_charger *chg, bool enable)
 	int ret;
 
 	if (enable) {
-		ret = regmap_update_bits(chg->regmap, SM5703_REG_CNTL,
-					 SM5703_CNTL_OPERATION_MODE_MASK,
-					 SM5703_CNTL_OPERATION_MODE_CHARGING_ON);
+		ret = sm5703_set_charging(chg->dev->parent, true);
 		if (ret)
 			return ret;
 	}
@@ -242,9 +240,7 @@ static int sm5703_charger_enable(struct sm5703_charger *chg, bool enable)
 	gpiod_set_value_cansleep(chg->enable_gpio, enable);
 
 	if (!enable)
-		return regmap_update_bits(chg->regmap, SM5703_REG_CNTL,
-					  SM5703_CNTL_OPERATION_MODE_MASK,
-					  SM5703_CNTL_OPERATION_MODE_CHARGING_OFF);
+		return sm5703_set_charging(chg->dev->parent, false);
 
 	return 0;
 }

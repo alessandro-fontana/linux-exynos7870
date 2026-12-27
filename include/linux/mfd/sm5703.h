@@ -11,6 +11,9 @@
 #define __MFD_SM5703_H__
 
 #include <linux/bits.h>
+#include <linux/types.h>
+
+struct device;
 
 /* Interrupt status, cleared on read */
 #define SM5703_REG_INT1			0x00
@@ -84,6 +87,19 @@
 #define SM5703_CHGCNTL6_FREQSEL			GENMASK(3, 2)
 #define SM5703_CHGCNTL6_FREQSEL_1P5MHZ		0x2
 
+/* SM5703_REG_FLEDCNTL6: boost output voltage */
+#define SM5703_FLEDCNTL6_BSTOUT			GENMASK(3, 0)
+#define SM5703_FLEDCNTL6_BSTOUT_4P5V		0x05
+#define SM5703_FLEDCNTL6_BSTOUT_5P0V		0x0a
+#define SM5703_FLEDCNTL6_BSTOUT_5P1V		0x0b
+
+/* SM5703_REG_OTGCURRENTCNTL */
+#define SM5703_OTGCURRENTCNTL_OTGCURRENT	GENMASK(1, 0)
+#define SM5703_OTGCURRENTCNTL_1200MA		0x3
+
+/* SM5703_REG_Q3LIMITCNTL */
+#define SM5703_Q3LIMITCNTL_BST_IQ3LIMIT		BIT(7)
+
 /* SM5703_REG_STATUS1 */
 #define SM5703_STATUS1_AICL			BIT(0)
 #define SM5703_STATUS1_BATOVP			BIT(1)
@@ -134,5 +150,16 @@ enum sm5703_irq {
 	SM5703_IRQ_BOOSTPOK,
 	SM5703_IRQ_ABSTMRON,
 };
+
+enum sm5703_led_mode {
+	SM5703_LED_OFF,
+	SM5703_LED_TORCH,
+	SM5703_LED_FLASH,
+};
+
+/* @dev is the PMIC, the parent of the caller */
+int sm5703_set_charging(struct device *dev, bool on);
+int sm5703_set_otg(struct device *dev, bool on);
+int sm5703_set_led_mode(struct device *dev, enum sm5703_led_mode led);
 
 #endif /* __MFD_SM5703_H__ */
