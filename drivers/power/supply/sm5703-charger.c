@@ -82,14 +82,17 @@ struct sm5703_charger {
 	unsigned int termination_current;
 
 	/*
-	 * Whether the chip may charge is decided by two independent
-	 * parties: userspace, through charge_behaviour, and the cell
-	 * temperature.  The lock covers both and the register writes that
-	 * follow from them.
+	 * Whether the chip may charge is decided by three independent
+	 * parties: userspace, through charge_behaviour, the cell
+	 * temperature and the OTG cable.  The lock covers them and the
+	 * register writes that follow from them.
 	 */
 	struct mutex lock;
 	enum power_supply_charge_behaviour behaviour;
 	bool temp_blocked;
+
+	/* An OTG cable is in: VBUS, if any, is our own. */
+	bool otg;
 
 	/*
 	 * Operating range of the cell in millidegrees, from the battery
@@ -250,12 +253,15 @@ static int sm5703_charger_apply_enable(struct sm5703_charger *chg)
 {
 	return sm5703_charger_enable(chg,
 			chg->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
-			!chg->temp_blocked);
+			!chg->temp_blocked && !chg->otg);
 }
 
 static bool sm5703_charger_online(struct sm5703_charger *chg)
 {
 	unsigned int status5;
+
+	if (READ_ONCE(chg->otg))
+		return false;
 
 	if (regmap_read(chg->regmap, SM5703_REG_STATUS5, &status5))
 		return false;
@@ -432,14 +438,10 @@ static int sm5703_charger_configure(struct sm5703_charger *chg)
 
 static int sm5703_charger_get_status(struct sm5703_charger *chg, int *val)
 {
-	unsigned int status3, status5;
+	unsigned int status3;
 	int ret;
 
-	ret = regmap_read(chg->regmap, SM5703_REG_STATUS5, &status5);
-	if (ret)
-		return ret;
-
-	if (!(status5 & SM5703_STATUS5_VBUSOK)) {
+	if (!sm5703_charger_online(chg)) {
 		*val = POWER_SUPPLY_STATUS_DISCHARGING;
 		return 0;
 	}
@@ -500,10 +502,7 @@ static int sm5703_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		return sm5703_charger_get_health(chg, &val->intval);
 	case POWER_SUPPLY_PROP_ONLINE:
-		ret = regmap_read(chg->regmap, SM5703_REG_STATUS5, &tmp);
-		if (ret)
-			return ret;
-		val->intval = !!(tmp & SM5703_STATUS5_VBUSOK);
+		val->intval = sm5703_charger_online(chg);
 		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
 		ret = regmap_read(chg->regmap, SM5703_REG_STATUS3, &tmp);
@@ -707,11 +706,72 @@ static struct attribute *sm5703_charger_attrs[] = {
 };
 ATTRIBUTE_GROUPS(sm5703_charger);
 
+/*
+ * The MUIC reports an OTG cable: stop charging and feed VBUS from the
+ * battery until the cable is gone.
+ */
+static int sm5703_charger_update_otg(struct sm5703_charger *chg)
+{
+	bool otg = extcon_get_state(chg->edev, EXTCON_USB_HOST) > 0;
+	int ret;
+
+	guard(mutex)(&chg->lock);
+
+	if (otg == chg->otg)
+		return 0;
+
+	/* Never charge and supply at the same time. */
+	if (otg) {
+		WRITE_ONCE(chg->otg, true);
+		ret = sm5703_charger_apply_enable(chg);
+		if (ret)
+			return ret;
+
+		return sm5703_set_otg(chg->dev->parent, true);
+	}
+
+	ret = sm5703_set_otg(chg->dev->parent, false);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(chg->otg, false);
+
+	return sm5703_charger_apply_enable(chg);
+}
+
+/*
+ * The supply has collapsed, a short or a device that draws too much.
+ * Leave it off until the cable is plugged in again.
+ */
+static irqreturn_t sm5703_charger_otgfail_irq(int irq, void *data)
+{
+	struct sm5703_charger *chg = data;
+	unsigned int status1;
+
+	guard(mutex)(&chg->lock);
+
+	if (!chg->otg ||
+	    regmap_read(chg->regmap, SM5703_REG_STATUS1, &status1) ||
+	    !(status1 & SM5703_STATUS1_OTGFAIL))
+		return IRQ_HANDLED;
+
+	dev_warn(chg->dev, "USB OTG overcurrent, supply turned off\n");
+	if (sm5703_set_otg(chg->dev->parent, false))
+		dev_err(chg->dev, "Failed to turn off the OTG supply\n");
+
+	return IRQ_HANDLED;
+}
+
 static void sm5703_charger_extcon_work(struct work_struct *work)
 {
 	struct sm5703_charger *chg = container_of(work, struct sm5703_charger,
 						  extcon_work);
 	int ret;
+
+	ret = sm5703_charger_update_otg(chg);
+	if (ret)
+		dev_err(chg->dev, "Failed to switch the OTG supply: %d\n",
+			ret);
 
 	ret = sm5703_charger_apply_input_current(chg);
 	if (ret < 0) {
@@ -764,7 +824,8 @@ static irqreturn_t sm5703_charger_irq(int irq, void *data)
  */
 static void sm5703_charger_request_irq(struct sm5703_charger *chg,
 				       struct platform_device *pdev,
-				       const char *name)
+				       const char *name,
+				       irq_handler_t handler)
 {
 	int irq, ret;
 
@@ -777,8 +838,7 @@ static void sm5703_charger_request_irq(struct sm5703_charger *chg,
 	}
 
 	ret = devm_request_threaded_irq(chg->dev, irq, NULL,
-					sm5703_charger_irq, IRQF_ONESHOT,
-					name, chg);
+					handler, IRQF_ONESHOT, name, chg);
 	if (ret)
 		dev_warn(chg->dev, "Failed to request %s interrupt: %d\n",
 			 name, ret);
@@ -789,6 +849,10 @@ static void sm5703_charger_cancel_work(void *data)
 	struct sm5703_charger *chg = data;
 
 	cancel_work_sync(&chg->extcon_work);
+
+	guard(mutex)(&chg->lock);
+	if (chg->otg)
+		sm5703_set_otg(chg->dev->parent, false);
 }
 
 static void sm5703_charger_cancel_temp_work(void *data)
@@ -811,6 +875,7 @@ static int sm5703_charger_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	chg->dev = dev;
+	platform_set_drvdata(pdev, chg);
 	chg->behaviour = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
 	INIT_DELAYED_WORK(&chg->temp_work, sm5703_charger_temp_work);
 
@@ -904,9 +969,11 @@ static int sm5703_charger_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to configure charger\n");
 
-	sm5703_charger_request_irq(chg, pdev, "CHGON");
-	sm5703_charger_request_irq(chg, pdev, "TOPOFF");
-	sm5703_charger_request_irq(chg, pdev, "DONE");
+	sm5703_charger_request_irq(chg, pdev, "CHGON", sm5703_charger_irq);
+	sm5703_charger_request_irq(chg, pdev, "TOPOFF", sm5703_charger_irq);
+	sm5703_charger_request_irq(chg, pdev, "DONE", sm5703_charger_irq);
+	sm5703_charger_request_irq(chg, pdev, "OTGFAIL",
+				   sm5703_charger_otgfail_irq);
 
 	if (chg->edev) {
 		INIT_WORK(&chg->extcon_work, sm5703_charger_extcon_work);
@@ -932,6 +999,21 @@ static int sm5703_charger_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/* The chip keeps its mode across a reboot: do not leave VBUS on. */
+static void sm5703_charger_shutdown(struct platform_device *pdev)
+{
+	struct sm5703_charger *chg = platform_get_drvdata(pdev);
+
+	if (!chg->edev)
+		return;
+
+	disable_work_sync(&chg->extcon_work);
+
+	guard(mutex)(&chg->lock);
+	if (chg->otg)
+		sm5703_set_otg(chg->dev->parent, false);
+}
+
 static const struct of_device_id sm5703_charger_of_match[] = {
 	{ .compatible = "siliconmitus,sm5703-charger" },
 	{ }
@@ -944,6 +1026,7 @@ static struct platform_driver sm5703_charger_driver = {
 		.of_match_table	= sm5703_charger_of_match,
 	},
 	.probe = sm5703_charger_probe,
+	.shutdown = sm5703_charger_shutdown,
 };
 module_platform_driver(sm5703_charger_driver);
 
