@@ -75,6 +75,7 @@ struct sm5502_type {
 	unsigned int num_reg_data;
 
 	unsigned int otg_dev_type1;
+	unsigned int otg_vbus_sw;
 	int (*parse_irq)(struct sm5502_muic_info *info, int irq_type);
 };
 
@@ -510,12 +511,14 @@ static unsigned int sm5502_muic_get_cable_type(struct sm5502_muic_info *info)
  * Keep the system awake while a USB host is on the other end of the cable,
  * as the vendor kernel does. In s2idle the USB device controller drops off
  * the bus, so the host sees a disconnect at every suspend and a new device
- * at every wakeup. Writing "disabled" to the power/wakeup attribute of this
- * device lets the system suspend with the cable attached.
+ * at every wakeup. The same goes for a device on an OTG cable. Writing
+ * "disabled" to the power/wakeup attribute of this device lets the system
+ * suspend with the cable attached.
  */
 static void sm5502_muic_update_usb_wakeup(struct sm5502_muic_info *info)
 {
-	bool usb = extcon_get_state(info->edev, EXTCON_USB) > 0;
+	bool usb = extcon_get_state(info->edev, EXTCON_USB) > 0 ||
+		   extcon_get_state(info->edev, EXTCON_USB_HOST) > 0;
 
 	if (usb == info->usb_awake)
 		return;
@@ -564,7 +567,7 @@ static int sm5502_muic_cable_handler(struct sm5502_muic_info *info,
 	case SM5502_MUIC_ADC_OPEN_USB_OTG:
 		id	= EXTCON_USB_HOST;
 		con_sw	= DM_DP_SWITCH_USB;
-		vbus_sw	= VBUSIN_SWITCH_OPEN;
+		vbus_sw	= info->type->otg_vbus_sw;
 		break;
 	default:
 		dev_dbg(info->dev,
@@ -1002,6 +1005,18 @@ static const struct sm5502_type sm5502_data = {
 	.parse_irq = sm5502_parse_irq,
 };
 
+/* The charger of the SM5703 supplies VBUS to OTG devices through the switch. */
+static const struct sm5502_type sm5703_data = {
+	.muic_irqs = sm5502_muic_irqs,
+	.num_muic_irqs = ARRAY_SIZE(sm5502_muic_irqs),
+	.irq_chip = &sm5502_muic_irq_chip,
+	.reg_data = sm5502_reg_data,
+	.num_reg_data = ARRAY_SIZE(sm5502_reg_data),
+	.otg_dev_type1 = SM5502_REG_DEV_TYPE1_USB_OTG_MASK,
+	.otg_vbus_sw = VBUSIN_SWITCH_VBUSOUT,
+	.parse_irq = sm5502_parse_irq,
+};
+
 static const struct sm5502_type sm5504_data = {
 	.muic_irqs = sm5504_muic_irqs,
 	.num_muic_irqs = ARRAY_SIZE(sm5504_muic_irqs),
@@ -1015,7 +1030,7 @@ static const struct sm5502_type sm5504_data = {
 static const struct of_device_id sm5502_dt_match[] = {
 	{ .compatible = "siliconmitus,sm5502-muic", .data = &sm5502_data },
 	{ .compatible = "siliconmitus,sm5504-muic", .data = &sm5504_data },
-	{ .compatible = "siliconmitus,sm5703-muic", .data = &sm5502_data },
+	{ .compatible = "siliconmitus,sm5703-muic", .data = &sm5703_data },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, sm5502_dt_match);
@@ -1048,7 +1063,7 @@ static SIMPLE_DEV_PM_OPS(sm5502_muic_pm_ops,
 static const struct i2c_device_id sm5502_i2c_id[] = {
 	{ "sm5502", (kernel_ulong_t)&sm5502_data },
 	{ "sm5504", (kernel_ulong_t)&sm5504_data },
-	{ "sm5703-muic", (kernel_ulong_t)&sm5502_data },
+	{ "sm5703-muic", (kernel_ulong_t)&sm5703_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, sm5502_i2c_id);
